@@ -25,7 +25,7 @@ def discover():
     vendor = sorted((ROOT/'Vendor/Theseus/Sources/Theseus').rglob('*.swift'))
     swift = [p for p in vendor if p.name not in ('TheseusSlider.swift', 'TheseusTabBar.swift')]
     return {'vendor_swift': vendor, 'switch_swift': swift,
-            'swift': swift+[ROOT/'src/TheseusBridge.swift', ROOT/'src/TheseusBundle.swift'],
+            'swift': swift+[ROOT/'src/TheseusBridge.swift', ROOT/'src/NGQQBridge.swift', ROOT/'src/TheseusBundle.swift'],
             'core': sorted((ROOT/'src').glob('*.m')),
             'prefs': sorted((ROOT/'prefs').glob('*.m')),
             'theseus_metal': sorted((ROOT/'Vendor/Theseus/Sources/Theseus').rglob('*.metal'))}
@@ -63,7 +63,7 @@ def specifiers(path):
 def check():
     sources = discover()
     counts = {k: len(v) for k, v in sources.items()}
-    expected = {'vendor_swift': 33, 'switch_swift': 31, 'swift': 33, 'core': 4, 'prefs': 1, 'theseus_metal': 1}
+    expected = {'vendor_swift': 33, 'switch_swift': 31, 'swift': 34, 'core': 5, 'prefs': 1, 'theseus_metal': 1}
     if counts != expected:
         raise ValueError('Missing or unexpected source: '+str(counts))
     for p in ROOT.rglob('*.plist'):
@@ -84,9 +84,10 @@ def check():
     assert 'private let toggle = TheseusSwitch()' in bridge
     assert not re.search(r'toggle\.(configuration|layout|onTintColor|tintColor)\s*=', bridge)
     native = (ROOT/'src/NGSwitch.m').read_text()
-    assert 'binding.overlay.bounds = source.bounds' in native
-    assert 'source.alpha = 0.0' in native
+    assert 'binding.overlay.bounds = bounds' in native
+    assert 'NGIsQQSwitchHost()' in native
     assert 'convertRect:' not in native
+    assert 'isolatesCaptureHierarchy = !ngIsClockHost' in bridge
     hooks = (ROOT/'src/Tweak.m').read_text()
     for selector in ('layoutSubviews','didMoveToWindow','didMoveToSuperview','setOn:','setOn:animated:','setEnabled:','setHidden:','setAlpha:','setUserInteractionEnabled:'):
         assert '@selector('+selector+')' in hooks,selector

@@ -1,14 +1,51 @@
 import Metal
 import UIKit
+import QuartzCore
 
 /// Captures with `layer.render(in:)` into a reused bitmap, copied into one of
 /// three textures so a frame still on the GPU never sees the next one's pixels.
 final class BackgroundCaptureDraw {
 
+    private final class CaptureResources {
+        let width: Int
+        let height: Int
+        let byteCost: Int
+        let context: CGContext
+        let textures: [MTLTexture]
+        var textureIndex = 0
+        var lastUsed: UInt64
+
+        init?(device: MTLDevice, width: Int, height: Int, colorSpace: CGColorSpace, lastUsed: UInt64) {
+            let (pixels, pixelsOverflow) = width.multipliedReportingOverflow(by: height)
+            let (byteCost, bytesOverflow) = pixels.multipliedReportingOverflow(by: 16)
+            guard !pixelsOverflow, !bytesOverflow else { return nil }
+            guard let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            ) else { return nil }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            descriptor.usage = .shaderRead
+            descriptor.storageMode = .shared
+            var textures: [MTLTexture] = []
+            for _ in 0..<3 {
+                guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+                textures.append(texture)
+            }
+            self.width = width
+            self.height = height
+            self.byteCost = byteCost
+            self.context = context
+            self.textures = textures
+            self.lastUsed = lastUsed
+        }
+    }
+
     private let device: MTLDevice
-    private var context: CGContext?
-    private var textures: [MTLTexture] = []
-    private var textureIndex = 0
+    private var resources: [CaptureResources] = []
+    private var resourceClock: UInt64 = 0
+    private let maxCachedSizes = 3
+    private let maxCachedBytes = 32 * 1024 * 1024
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     init(device: MTLDevice) {
@@ -23,16 +60,24 @@ final class BackgroundCaptureDraw {
         from sourceView: UIView,
         region: CGRect,
         scale: CGFloat = 1.0,
-        excludedViews: [UIView] = []
+        excludedViews: [UIView] = [],
+        backingColor: CGColor? = nil
     ) -> (texture: MTLTexture, meanColor: CaptureColor)? {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         let hiddenStates = excludedViews.map { $0.isHidden }
         excludedViews.forEach { $0.isHidden = true }
 
         // Must follow the exclusion hiding above so excluded subtrees are skipped.
-        let compensation = CaptureCompensation.begin(in: sourceView)
+        var compensation: [CaptureCompensation.Entry] = []
+        UIView.performWithoutAnimation {
+            compensation = CaptureCompensation.begin(in: sourceView, region: region)
+        }
 
         defer {
-            CaptureCompensation.end(compensation)
+            UIView.performWithoutAnimation { CaptureCompensation.end(compensation) }
             for (view, wasHidden) in zip(excludedViews, hiddenStates) {
                 view.isHidden = wasHidden
             }
@@ -44,34 +89,44 @@ final class BackgroundCaptureDraw {
         let height = Int(ceil(region.height * effectiveScale - 0.001))
         guard width > 0, height > 0 else { return nil }
 
-        if context?.width != width || context?.height != height {
-            context = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: colorSpace,
-                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-            )
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-            descriptor.usage = .shaderRead
-            descriptor.storageMode = .shared
-            textures = (0..<3).compactMap { _ in device.makeTexture(descriptor: descriptor) }
+        resourceClock &+= 1
+        let capture: CaptureResources
+        if let cached = resources.first(where: { $0.width == width && $0.height == height }) {
+            cached.lastUsed = resourceClock
+            capture = cached
+        } else {
+            guard let created = CaptureResources(device: device, width: width, height: height,
+                                                 colorSpace: colorSpace, lastUsed: resourceClock) else { return nil }
+            if created.byteCost <= maxCachedBytes {
+                while !resources.isEmpty,
+                      resources.count >= maxCachedSizes || resources.reduce(0, { $0 + $1.byteCost }) > maxCachedBytes - created.byteCost {
+                    guard let oldest = resources.indices.min(by: { resources[$0].lastUsed < resources[$1].lastUsed }) else { break }
+                    resources.remove(at: oldest)
+                }
+                resources.append(created)
+            }
+            // Oversized captures remain usable for this frame but are not retained.
+            capture = created
         }
-        guard let ctx = context, let data = ctx.data, textures.count == 3 else { return nil }
+        let ctx = capture.context
+        guard let data = ctx.data else { return nil }
 
         ctx.saveGState()
-        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        let pixelRect = CGRect(x: 0, y: 0, width: width, height: height)
+        if let backingColor = backingColor {
+            ctx.setFillColor(backingColor)
+            ctx.fill(pixelRect)
+        } else {
+            ctx.clear(pixelRect)
+        }
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: effectiveScale, y: -effectiveScale)
         ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
 
-        // The host glass is hidden by the renderer before capture.  Use UIKit's
-        // hierarchy renderer here so private blur/material layers and long-press
-        // menus are composited instead of becoming a black layer-render result.
+        // layer.render(in:), not drawHierarchy: drawHierarchy snapshots the screen,
+        // including this glass's own last frame, and feeds the glass back into itself.
         UIGraphicsPushContext(ctx)
-        sourceView.drawHierarchy(in: sourceView.bounds, afterScreenUpdates: false)
+        sourceView.layer.render(in: ctx)
         UIGraphicsPopContext()
         ctx.restoreGState()
         CaptureEdges.extend(
@@ -84,14 +139,14 @@ final class BackgroundCaptureDraw {
             scale: effectiveScale
         )
 
-        textureIndex = (textureIndex + 1) % 3
-        let texture = textures[textureIndex]
+        capture.textureIndex = (capture.textureIndex + 1) % capture.textures.count
+        let texture = capture.textures[capture.textureIndex]
         texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: data, bytesPerRow: ctx.bytesPerRow)
         return (texture, Self.meanColor(of: data, width: width, height: height, bytesPerRow: ctx.bytesPerRow))
     }
 
     /// Premultiplied average over a 16 x 16 grid of samples.
-    private static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> CaptureColor {
+    static func meanColor(of data: UnsafeMutableRawPointer, width: Int, height: Int, bytesPerRow: Int) -> CaptureColor {
         let pixels = data.assumingMemoryBound(to: UInt8.self)
         var red = 0, green = 0, blue = 0, count = 0
         for row in 0..<16 {
@@ -110,7 +165,7 @@ final class BackgroundCaptureDraw {
     }
 
     func invalidate() {
-        context = nil
-        textures = []
+        resources.removeAll()
+        resourceClock = 0
     }
 }

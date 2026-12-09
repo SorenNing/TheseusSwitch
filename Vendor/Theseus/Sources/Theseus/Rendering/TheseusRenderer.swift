@@ -35,7 +35,26 @@ final class TheseusRenderer: NSObject {
     private let frostFillKernel: BlurKernelCalculator
 
     private var displayLink: DisplayLinkDriver.Link?
+    private var lastRenderedDisplayTimestamp: CFTimeInterval?
     private(set) var isRendering: Bool = false
+    // Preferences navigation must never wait on Core Animation's drawable pool.
+    // UIKit capture and command encoding stay on main; only drawable acquisition
+    // is prefetched on this serial queue. At most one drawable/request is retained.
+    private let drawableAcquisitionQueue = DispatchQueue(label: "com.theseus.switch.drawable", qos: .userInitiated)
+    private var drawableAcquisitionEpoch: UInt64 = 0
+    private var drawableAcquisitionPending = false
+    private var prefetchedDrawable: CAMetalDrawable?
+    var usesNonblockingDrawableAcquisition = false {
+        didSet {
+            guard usesNonblockingDrawableAcquisition != oldValue else { return }
+            metalLayer?.presentsWithTransaction = continuousUpdate && !usesNonblockingDrawableAcquisition
+            if usesNonblockingDrawableAcquisition { metalLayer?.allowsNextDrawableTimeout = true }
+            invalidatePrefetchedDrawable()
+        }
+    }
+    private static let idleCacheGrace: TimeInterval = 3
+    private var idleCleanup: DispatchWorkItem?
+    private var idleCleanupGeneration: UInt64 = 0
 
     private static let maxFramesInFlight: UInt64 = 3
 
@@ -53,7 +72,7 @@ final class TheseusRenderer: NSObject {
 
     private var lastCompletedFrame: UInt64 {
         get { frameCounterLock.withLock { _lastCompletedFrame } }
-        set { frameCounterLock.withLock { _lastCompletedFrame = newValue } }
+        set { frameCounterLock.withLock { _lastCompletedFrame = max(_lastCompletedFrame, newValue) } }
     }
 
     private var isShuttingDown: Bool = false
@@ -72,7 +91,7 @@ final class TheseusRenderer: NSObject {
             if continuousUpdate != oldValue {
                 // Drags need the full display rate, or the refracted content steps behind the lens.
                 updateDisplayLinkFrameRate()
-                metalLayer?.presentsWithTransaction = continuousUpdate
+                metalLayer?.presentsWithTransaction = continuousUpdate && !usesNonblockingDrawableAcquisition
             }
         }
     }
@@ -91,6 +110,7 @@ final class TheseusRenderer: NSObject {
     /// can show the capture something the screen never sees.
     var willCapture: (() -> Void)?
     var didCapture: (() -> Void)?
+    var captureBackingColorProvider: (() -> CGColor?)?
     var drawItemLayer: ((CGContext, UIView) -> Void)?
     private var itemLayerContext: CGContext?
     private var itemLayerTextures: [MTLTexture] = []
@@ -147,10 +167,13 @@ final class TheseusRenderer: NSObject {
     }
 
     deinit {
-        stopRendering()
+        stopRendering(scheduleCleanup: false)
+        cancelIdleCleanup()
+        NotificationCenter.default.removeObserver(self)
     }
 
     func startRendering() {
+        cancelIdleCleanup()
         guard !isRendering else { return }
 
         currentRefractionQuality = TheseusSettings.shared.effectiveRefractionQuality
@@ -164,11 +187,69 @@ final class TheseusRenderer: NSObject {
         displayLink?.isPaused = false
         isRendering = true
         markAllFramesCompleted()
+        if usesNonblockingDrawableAcquisition, let layer = metalLayer {
+            requestPrefetchedDrawable(for: layer)
+        }
     }
 
-    func stopRendering() {
+    func prefetchDrawableIfNeeded() {
+        guard usesNonblockingDrawableAcquisition, let layer = metalLayer else { return }
+        requestPrefetchedDrawable(for: layer, allowWhileIdle: true)
+    }
+
+    private func invalidatePrefetchedDrawable() {
+        drawableAcquisitionEpoch &+= 1
+        prefetchedDrawable = nil
+    }
+
+    /// The potentially blocking CAMetalLayer call runs off-main. Completion and
+    /// all renderer state remain main-thread-owned; stale layer/epoch results drop.
+    private func requestPrefetchedDrawable(for layer: CAMetalLayer, allowWhileIdle: Bool = false) {
+        guard usesNonblockingDrawableAcquisition, (isRendering || allowWhileIdle),
+              !drawableAcquisitionPending, prefetchedDrawable == nil,
+              layer.drawableSize.width > 0, layer.drawableSize.height > 0 else { return }
+        drawableAcquisitionPending = true
+        let epoch = drawableAcquisitionEpoch
+        drawableAcquisitionQueue.async { [weak self, weak layer] in
+            let drawable = autoreleasepool { layer?.nextDrawable() }
+            DispatchQueue.main.async { [weak self, weak layer] in
+                guard let self else { return }
+                self.drawableAcquisitionPending = false
+                guard self.drawableAcquisitionEpoch == epoch, (self.isRendering || allowWhileIdle),
+                      let layer, self.metalLayer === layer else { return }
+                guard let drawable,
+                      abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
+                      abs(CGFloat(drawable.texture.height) - layer.drawableSize.height) < 0.5 else {
+                    self.needsRender = true
+                    return
+                }
+                self.prefetchedDrawable = drawable
+                self.needsRender = true
+                self.onPrefetchedDrawableReady()
+            }
+        }
+    }
+
+    private func takePrefetchedDrawable(for layer: CAMetalLayer) -> CAMetalDrawable? {
+        guard usesNonblockingDrawableAcquisition else { return layer.nextDrawable() }
+        guard let drawable = prefetchedDrawable else {
+            requestPrefetchedDrawable(for: layer)
+            return nil
+        }
+        prefetchedDrawable = nil
+        guard abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
+              abs(CGFloat(drawable.texture.height) - layer.drawableSize.height) < 0.5 else {
+            requestPrefetchedDrawable(for: layer)
+            return nil
+        }
+        requestPrefetchedDrawable(for: layer)
+        return drawable
+    }
+
+    func stopRendering(scheduleCleanup: Bool = true) {
         guard isRendering else { return }
 
+        invalidatePrefetchedDrawable()
         isShuttingDown = true
 
         displayLink?.isPaused = true
@@ -176,10 +257,48 @@ final class TheseusRenderer: NSObject {
         displayLink = nil
         isRendering = false
 
-        waitForGPUCompletion()
-        markAllFramesCompleted()
+        if Thread.isMainThread {
+            drainGPUWithoutBlocking()
+        } else {
+            waitForGPUCompletion()
+            markAllFramesCompleted()
+        }
 
         isShuttingDown = false
+        if scheduleCleanup { scheduleIdleCleanup() }
+    }
+
+    private func cancelIdleCleanup() {
+        idleCleanupGeneration &+= 1
+        idleCleanup?.cancel()
+        idleCleanup = nil
+    }
+
+    private func scheduleIdleCleanup() {
+        cancelIdleCleanup()
+        let generation = idleCleanupGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isRendering,
+                  self.idleCleanupGeneration == generation else { return }
+            self.idleCleanup = nil
+            self.purgeCachedResources()
+        }
+        idleCleanup = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleCacheGrace, execute: work)
+    }
+
+    // No change to CAMetalLayer/drawable, last presented image, or animation state.
+    // Metal command buffers keep submitted textures alive until the GPU is done.
+    private func purgeCachedResources() {
+        texturePool.drain()
+        viewLayerCapture?.invalidate()
+        backgroundCaptureDraw?.invalidate()
+        itemLayerContext = nil
+        itemLayerTextures.removeAll()
+        itemLayerTextureIndex = 0
+        blurKernelCalculator.invalidateCache()
+        frostCoarseKernel.invalidateCache()
+        frostFillKernel.invalidateCache()
     }
 
     private func waitForGPUCompletion() {
@@ -189,6 +308,21 @@ final class TheseusRenderer: NSObject {
             flushBuffer.commit()
             flushBuffer.waitUntilCompleted()
         }
+    }
+
+    /// Teardown can run on the main thread (cell dealloc, view leaving the
+    /// window). Blocking there for the GPU freezes the page, so just commit an
+    /// empty drain buffer and let its completion handler settle the counters.
+    private func drainGPUWithoutBlocking() {
+        let drainedThroughFrame = frameCounter
+        guard drainedThroughFrame > lastCompletedFrame else { return }
+        guard let flushBuffer = context.commandQueue.makeCommandBuffer() else { return }
+        // Metal forbids adding completion handlers after commit. Capture the
+        // drain's watermark, not future frames submitted after stop/start.
+        flushBuffer.addCompletedHandler { [weak self] _ in
+            self?.lastCompletedFrame = drainedThroughFrame
+        }
+        flushBuffer.commit()
     }
 
     private func markAllFramesCompleted() {
@@ -205,7 +339,14 @@ final class TheseusRenderer: NSObject {
         render()
     }
 
+    private func onPrefetchedDrawableReady() {
+        guard isRendering, !isPausedExternally, !isShuttingDown,
+              needsRender, hostView?.isHidden == false else { return }
+        render()
+    }
+
     func updateSourceView(_ view: UIView?) {
+        guard sourceView !== view else { return }
         sourceView = view
         viewLayerCapture?.invalidate()
         backgroundCaptureDraw?.invalidate()
@@ -241,13 +382,15 @@ final class TheseusRenderer: NSObject {
     private func render() {
         guard !isShuttingDown else { return }
         if hostView?.isHidden == true { return }
+        let tick = DisplayLinkDriver.shared.currentTickTimestamp
+        if let tick = tick, lastRenderedDisplayTimestamp == tick { return }
         guard shouldRender() else { return }
 
         let framesInFlight = frameCounter - lastCompletedFrame
         guard framesInFlight < Self.maxFramesInFlight else { return }
 
         guard let metalLayer = metalLayer,
-              let drawable = metalLayer.nextDrawable() else {
+              let drawable = takePrefetchedDrawable(for: metalLayer) else {
             return
         }
 
@@ -264,6 +407,7 @@ final class TheseusRenderer: NSObject {
         }
 
         needsRender = false
+        if let tick = tick { lastRenderedDisplayTimestamp = tick }
     }
 
     private func shouldRender() -> Bool {
@@ -297,7 +441,7 @@ final class TheseusRenderer: NSObject {
         let width = Int(ceil(region.width * renderScale - 0.001))
         let height = Int(ceil(region.height * renderScale - 0.001))
         guard width > 0, height > 0 else { return nil }
-        if itemLayerContext?.width != width || itemLayerContext?.height != height {
+        if itemLayerContext?.width != width || itemLayerContext?.height != height || itemLayerTextures.count != 3 {
             itemLayerContext = CGContext(
                 data: nil,
                 width: width,
@@ -340,12 +484,21 @@ final class TheseusRenderer: NSObject {
         let renderScale = currentRefractionQuality.renderScale
 
         let sourceTexture: MTLTexture
-        var capturedSurface: IOSurface? = nil
+        var capturedSurface: (capture: ViewLayerCapture, surface: IOSurface, generation: UInt64)?
+        var submitted = false
+        let poolGeneration = texturePool.generation
+        defer {
+            // An allocation failure before command submission has no GPU callback.
+            if !submitted, let captured = capturedSurface {
+                captured.capture.recycleSurface(captured.surface, generation: captured.generation)
+            }
+        }
 
         let excludedViews = ([hostView] + extraExcludedViews.allObjects).compactMap { $0 }
         willCapture?()
         defer { didCapture?() }
 
+        let backingColor = captureBackingColorProvider?()
         switch configuration.captureMethod {
         case .surfaceBased:
             guard let capture = getViewLayerCapture(),
@@ -353,12 +506,13 @@ final class TheseusRenderer: NSObject {
                     from: sourceView,
                     region: captureRegion,
                     scale: renderScale,
-                    excludedViews: excludedViews
+                    excludedViews: excludedViews,
+                    backingColor: backingColor
                   ) else {
                 return false
             }
             sourceTexture = captureResult.texture
-            capturedSurface = captureResult.surface
+            capturedSurface = (capture, captureResult.surface, captureResult.poolGeneration)
             lastBackdropColor = captureResult.meanColor
 
         case .layerRendering:
@@ -367,7 +521,8 @@ final class TheseusRenderer: NSObject {
                     from: sourceView,
                     region: captureRegion,
                     scale: renderScale,
-                    excludedViews: excludedViews
+                    excludedViews: excludedViews,
+                    backingColor: backingColor
                   ) else {
                 return false
             }
@@ -415,7 +570,7 @@ final class TheseusRenderer: NSObject {
             return false
         }
         guard let intermediateTexture2 = texturePool.checkout(width: textureWidth, height: textureHeight, mipmapped: usesQuarterBlur || averagesInterior) else {
-            texturePool.checkin(intermediateTexture1)
+            texturePool.checkin(intermediateTexture1, generation: poolGeneration)
             return false
         }
 
@@ -457,7 +612,7 @@ final class TheseusRenderer: NSObject {
             blit.endEncoding()
         }
 
-        encodeRefractionCompositePass(
+        let compositeEncoded = encodeRefractionCompositePass(
             commandBuffer: commandBuffer,
             blurredTexture: intermediateTexture2,
             originalSourceTexture: sourceTexture,
@@ -474,38 +629,42 @@ final class TheseusRenderer: NSObject {
         commandBuffer.encodeSignalEvent(frameEvent, value: frameValue)
 
         let presentsWithTransaction = metalLayer.presentsWithTransaction
-        if !presentsWithTransaction {
+        if compositeEncoded && !presentsWithTransaction {
             commandBuffer.present(drawable)
         }
-        if let onPresent = onPresent {
-            commandBuffer.addCompletedHandler { _ in
+        if compositeEncoded, let onPresent = onPresent {
+            commandBuffer.addCompletedHandler { buffer in
+                guard buffer.status == .completed else { return }
                 DispatchQueue.main.async(execute: onPresent)
             }
         }
 
+        let completedCapture = capturedSurface
         frameEvent.notify(
             context.eventListener,
             atValue: frameValue
         ) { [weak self] _, value in
             // Runs on the serial `com.theseus.sync` queue, not the main thread: everything
-            // here goes through a lock, and the capture object is only read, never built.
+            // here goes through a lock. Epoch checks prevent old frames from
+            // repopulating caches after an idle purge or a memory warning.
             guard let self = self else { return }
 
             self.lastCompletedFrame = value
 
-            self.texturePool.checkin(intermediateTexture1)
-            self.texturePool.checkin(intermediateTexture2)
+            self.texturePool.checkin(intermediateTexture1, generation: poolGeneration)
+            self.texturePool.checkin(intermediateTexture2, generation: poolGeneration)
             for texture in frostTextures?.pooled ?? [] {
-                self.texturePool.checkin(texture)
+                self.texturePool.checkin(texture, generation: poolGeneration)
             }
 
-            if let surface = capturedSurface {
-                self.viewLayerCapture?.recycleSurface(surface)
+            if let captured = completedCapture {
+                captured.capture.recycleSurface(captured.surface, generation: captured.generation)
             }
         }
 
+        submitted = true
         commandBuffer.commit()
-        if presentsWithTransaction {
+        if compositeEncoded && presentsWithTransaction {
             commandBuffer.waitUntilScheduled()
             drawable.present()
         }
@@ -664,7 +823,7 @@ final class TheseusRenderer: NSObject {
         frostTextures: FrostTextures?,
         destinationTexture: MTLTexture,
         viewSize: SIMD2<Float>
-    ) {
+    ) -> Bool {
         let renderPassDescriptor = MTLRenderPassDescriptor()
         renderPassDescriptor.colorAttachments[0].texture = destinationTexture
         renderPassDescriptor.colorAttachments[0].loadAction = .clear
@@ -672,7 +831,7 @@ final class TheseusRenderer: NSObject {
         renderPassDescriptor.colorAttachments[0].storeAction = .store
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
-            return
+            return false
         }
 
         let scale = metalLayer?.contentsScale ?? 1
@@ -915,6 +1074,7 @@ final class TheseusRenderer: NSObject {
 
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
+        return true
     }
 
     private func applyFlexGlow(_ glow: FlexGlow?, to uniforms: inout GlassParams, scale: CGFloat) {
@@ -1035,6 +1195,13 @@ final class TheseusRenderer: NSObject {
 
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(handleMemoryWarning),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(handleAppDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification,
             object: nil
@@ -1065,15 +1232,18 @@ final class TheseusRenderer: NSObject {
     }
 
     @objc private func handleMemoryWarning() {
-        texturePool.drain()
-        viewLayerCapture?.invalidate()
-        backgroundCaptureDraw?.invalidate()
-        blurKernelCalculator.invalidateCache()
+        // UIKit notifications normally arrive on main; keep capture state and
+        // idle work on the same queue even if a host posts one manually.
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleMemoryWarning() }
+            return
+        }
+        cancelIdleCleanup()
+        purgeCachedResources()
     }
 
     @objc private func handleAppWillResignActive() {
         stopRendering()
-        texturePool.trimExcess()
     }
 
     @objc private func handleAppDidBecomeActive() {

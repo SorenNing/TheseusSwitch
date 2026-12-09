@@ -1,0 +1,46 @@
+{
+  "Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift": {
+    "upstream_sha256": "5349ffd26f8dd122e70d4158f5bd432d07190564a7c5998323d0db1217d48e65",
+    "patched_sha256": "0356d00525ab53bbd7549639d22e7affe2ef90ddc9c0d7ce55ca8dbe4cd39be7",
+    "reason": "Retain Clock/QQ contracts; enable global row-scoped capture with non-cell container fallback and opaque backing color resolution; pause hidden glass before insertion; reset pending press/flight state on re-press; warm-prefetch drawable during pressDelay. Shaders and motion constants unchanged."
+  },
+  "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
+    "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
+    "reason": "Register Metal drain completion before commit; support global nonblocking off-main drawable prefetch with immediate ready-render callback and backingColor forwarding. Shaders, resolution and spring curves unchanged.",
+    "patched_sha256": "57f49ea4f8b9ef61af6aad7c2058afaf6562af878491198560759a25cd154a13"
+  },
+  "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
+    "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",
+    "reason": "Preserve capture region, pixel resolution and shader inputs; bounded exact-size CGContext/three-texture rings; optional opaque backingColor fill for transparent row containers.",
+    "patched_sha256": "b6ba5802c4882bc70ccf0c3b87360610c799988ae093f6963eb9e1381aff3a46"
+  },
+  "Vendor/Theseus/Sources/Theseus/Core/TheseusView.swift": {
+    "upstream_sha256": "569124416f8adbc03375062573d27d3d11335868d675f8222234efd47129ac24",
+    "reason": "Enable nonblocking off-main drawable acquisition globally across all hosts, expose captureBackingColorProvider and prefetchDrawableIfNeeded.",
+    "patched_sha256": "10a7ebdee680a9dbeefd96c935f2fd3fdca2a531b69799be04200fe73662dec9"
+  },
+  "Vendor/Theseus/Sources/Theseus/Rendering/ViewLayerCapture.swift": {
+    "upstream_sha256": "137489e6e8bc6a12779e797a39b70d89f8efc11b6b78b8f7c890ee16c3e4ec38",
+    "patched_sha256": "4af50ea797daf58cc7159476554adf3210c6dc85868e6faef0b4d8212bc85814",
+    "reason": "Bound idle IOSurfaces, cache sRGB colorSpace, compute meanColor directly from locked IOSurface, and support optional opaque backingColor fill for transparent row containers."
+  },
+  "Vendor/Theseus/Sources/Theseus/Rendering/CaptureCompensation.swift": {
+    "upstream_sha256": "d6b79de21e7ef1dce05401ba0417de00f174242c909759b03781e0d07c874eff",
+    "patched_sha256": "befa1f53271969ca53a7cd0e153d1b536b7d65deb05c963e50ea3aea4d46cb5c"
+  },
+  "Vendor/Theseus/Sources/Theseus/Internal/DisplayLinkDriver.swift": {
+    "upstream_sha256": "7709eef8fbf779729c30d03f55d8e5a62af3ea92e15ecbb2b0c957ae829a7ac0",
+    "patched_sha256": "55545cbaeb68e8fd208e491721f65d1d0e58455769ec67108e308a75469cd5d9",
+    "reason": "Skip invalidated display link subscriptions in a tick snapshot."
+  },
+  "Vendor/Theseus/Sources/Theseus/Rendering/TheseusTextureCache.swift": {
+    "upstream_sha256": "ade49a6cdf128b9999e9fc484feb9eb8d4907c4f7dac85fc56c23dec5edb86d5",
+    "patched_sha256": "6e0a5c5fef3db58304ebe85dd9e1823d4fb8106e0a533cc6d522f32c7adbe904",
+    "reason": "Bound idle texture bytes/count across dimensions and reject stale generation returns."
+  },
+  "Vendor/Theseus/Sources/Theseus/Rendering/BlurKernelCalculator.swift": {
+    "upstream_sha256": "c27721d6daa4aae7b16188405d99e2c7e197b335fdf69cde97213ded29a05ff4",
+    "patched_sha256": "ba868f50a23d00404db2dd396f9638b769c73a69615937937f57d6fea8b08b00",
+    "reason": "Retry failed Metal buffer allocation instead of caching nil."
+  }
+}

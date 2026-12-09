@@ -91,6 +91,16 @@ public class TheseusSwitch: UIControl {
     }
 
 
+    // Opt in only from the Clock integration. Capture the nearest reusable
+    // row rather than traversing the entire alarm list. Other apps stay unchanged.
+    var isolatesClockCapture = false
+    // A host may opt into row-scoped capture/lens ownership without Clock input rules.
+    var isolatesCaptureHierarchy = false
+    // QQ-only visual adapter: keep the original native control as touch/value owner.
+    var qqCaptureSourceProvider: (() -> UIView?)?
+    var qqCaptureBackdropProvider: (() -> UIColor)?
+    var qqOwnerIsCurrent: (() -> Bool)?
+    var clockTouchActive: Bool { isPressing }
     private let contentView = UIView()
     private let trackLayer = SimpleLayer()
     /// Its own layer over the off track, so both capsule edges anti-alias together as native's do.
@@ -115,7 +125,7 @@ public class TheseusSwitch: UIControl {
     private var glassMorph = KnobGlassMorph(springs: KnobGlassMorph.switchSprings)
     private var glassLink: DisplayLinkDriver.Link?
     private var glassTime: CFTimeInterval = 0
-    private var glassStart: CFTimeInterval = 0
+    private var glassPresentationGeneration = 0
     private var glassRevealed = false
     private var glassRevealTime: CFTimeInterval?
     private var releaseDirection: CGFloat = 1
@@ -124,6 +134,8 @@ public class TheseusSwitch: UIControl {
     private var pressStartTime: CFTimeInterval = 0
     private var releaseAt: CFTimeInterval?
     private var pendingFlight = false
+    // Only visual recovery after a Clock cell reuse; never a real touch.
+    private var clockReplayInFlight = false
     private var flightAt: CFTimeInterval?
     private var flightStart: CFTimeInterval?
     private var pendingThumbX: CGFloat?
@@ -137,14 +149,14 @@ public class TheseusSwitch: UIControl {
     static let knobBlurSigma: CGFloat = 6
     static let blurSigmaPerRadius: CGFloat = 0.3
     static let shadowAppearFade: TimeInterval = 0.08
-    static let revealTimeout: TimeInterval = 0.1
     static let frameInterval: TimeInterval = 1.0 / 60.0
-    static let unrevealedKnobOpacity: CGFloat = 0.15
     static let releaseMoveOmega: CGFloat = 18.9
     static let releaseMoveDamping: CGFloat = 0.97
     /// Native timing of the glass around touch-down and lift.
     static let pressDelay: TimeInterval = 0.02
     static let minimumLensTime: TimeInterval = 0.18
+    // Recovery is already after finger-up. Morph while moving, without a second hold.
+    private static let clockReplayMorphTime: TimeInterval = 0.10
     static let releaseLatency: TimeInterval = 0.042
     static let releaseLatency26: TimeInterval = 0.018
     /// How far the rim draws outside the frame the glass is built on, in points.
@@ -296,10 +308,16 @@ public class TheseusSwitch: UIControl {
 
         guard bounds.width > 0 && bounds.height > 0 else { return }
 
+        // A table refresh must not snap a knob which is currently being dragged.
+        guard contentView.frame != bounds || trackLayer.frame != bounds || fillLayer.frame != bounds else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         contentView.frame = bounds
         trackLayer.frame = bounds
         fillLayer.frame = bounds
-        placeThumb(in: thumbFrame(x: _isOn ? thumbOnX : thumbOffX))
+        let x = isPressing ? thumbLayer.frame.minX : (_isOn ? thumbOnX : thumbOffX)
+        placeThumb(in: thumbFrame(x: min(max(x, thumbMinX), thumbMaxX)))
+        CATransaction.commit()
     }
 
     private func placeThumb(in frame: CGRect) {
@@ -320,6 +338,26 @@ public class TheseusSwitch: UIControl {
         updateTrackColor(animated: animated)
     }
 
+
+    /// A host-driven correction is not a touch. Cancel only this instance's old
+    /// motion when the native value differs, or the host rebinds a cell.
+    /// Reuse is an identity boundary even when both alarms have equal values.
+    func synchronizeNativeValue(_ on: Bool, force: Bool = false) {
+        guard force || _isOn != on else { return }
+        releaseGeneration += 1
+        isPressing = false
+        latchedDuringPress = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        teardownGlass()
+        thumbLayer.removeAllAnimations()
+        fillLayer.removeAllAnimations()
+        _isOn = on
+        visuallyOn = on
+        updateThumbPosition(animated: false)
+        updateTrackColor(animated: false)
+        CATransaction.commit()
+    }
 
     private func thumbFrame(x: CGFloat) -> CGRect {
         CGRect(
@@ -395,6 +433,8 @@ public class TheseusSwitch: UIControl {
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             animation.fillMode = .backwards
             thumbLayer.add(animation, forKey: "position")
+        } else {
+            thumbLayer.removeAnimation(forKey: "position")
         }
 
         placeThumb(in: newFrame)
@@ -402,8 +442,40 @@ public class TheseusSwitch: UIControl {
 
 
     private var theseusSourceView: UIView? {
-        if let rootView = window?.rootViewController?.view {
+        if let provider = qqCaptureSourceProvider { return provider() }
+        if isolatesClockCapture || isolatesCaptureHierarchy {
+            var ancestor = superview
+            var localRow: UIView?
+            var depth = 0
+            while let view = ancestor {
+                if view is UITableViewCell || view is UICollectionViewCell {
+                    return view
+                }
+                if localRow == nil && depth < 4 && !(view is UIWindow) && !(view.next is UIViewController) {
+                    let s = view.frame.size
+                    if s.width >= 90 && s.height >= 36 && s.height <= 220 {
+                        localRow = view
+                    }
+                }
+                ancestor = view.superview
+                depth += 1
+            }
+            // For non-UIKit-cell implementations, prefer a row-sized local container
+            // rather than capturing a tiny wrapper or the full screen.
+            return localRow ?? superview ?? self
+        }
+        return pageSourceView
+    }
+
+    private var pageSourceView: UIView? {
+        if let rootView = window?.rootViewController?.view, isDescendant(of: rootView) {
             return rootView
+        }
+        // Presented controllers may not belong to the window root's view subtree.
+        var ancestor = superview
+        while let view = ancestor {
+            if view.next is UIViewController, view.superview != nil { return view }
+            ancestor = view.superview
         }
         let currentSize = frame.size
         var current = superview
@@ -421,7 +493,11 @@ public class TheseusSwitch: UIControl {
     }
 
     private var theseusContainer: UIView? {
-        theseusSourceView?.superview
+        // Clock: the pressed glass and shadow must live and die with this
+        // particular switch, not in a shared page-level overlay container.
+        // Other apps retain the original unclipped page-level glass host.
+        if isolatesClockCapture || isolatesCaptureHierarchy || qqCaptureSourceProvider != nil { return self }
+        return pageSourceView?.superview
     }
 
     private func convertToTheseusContainer(_ frame: CGRect) -> CGRect {
@@ -445,9 +521,6 @@ public class TheseusSwitch: UIControl {
         config.lensChain = usesIOS26Look ? .knob26 : .knob
         config.nativeLens = nativeLens
         config.edgeFeather = Self.glassFeather
-        // Prefer the device layer renderer; the renderer now has a surface
-        // capture fallback for hosts whose long-press/menu layers cannot be
-        // rendered by the first backend.
         config.captureMethod = TheseusCapability.isDeviceSupported ? .layerRendering : .surfaceBased
         config.refraction.magnification = 1.0
         config.refraction.magnificationCenterY = 0
@@ -467,12 +540,67 @@ public class TheseusSwitch: UIControl {
 
         let glass = TheseusView(configuration: config)
         glass.sourceView = sourceView
+        if qqCaptureSourceProvider != nil {
+            // A transparent native track is not an opaque backdrop. Composite the
+            // row over its resolved ancestor colour only during synchronous readback.
+            // No UIView is hidden and no other row's opacity is changed.
+            let backing = SimpleLayer()
+            glass.captureWillBegin = { [weak self, weak glass] in
+                guard let self = self, self.qqOwnerIsCurrent?() == true,
+                      let source = glass?.sourceView else { return }
+                backing.frame = source.bounds
+                backing.backgroundColor = self.qqCaptureBackdropProvider?().cgColor
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                source.layer.insertSublayer(backing, at: 0)
+                CATransaction.commit()
+            }
+            glass.captureDidEnd = {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                backing.removeFromSuperlayer()
+                CATransaction.commit()
+            }
+        } else if isolatesCaptureHierarchy || isolatesClockCapture {
+            glass.captureBackingColorProvider = { [weak self, weak glass] in
+                guard let self = self, let source = glass?.sourceView else { return nil }
+                return self.resolvedIsolatedBackingColor(for: source)
+            }
+        }
+        let initialFrame = convertToTheseusContainer(glassFrame(forThumbX: _isOn ? thumbOnX : thumbOffX))
+        if initialFrame.width > 0 && initialFrame.height > 0 {
+            glass.frame = initialFrame
+        }
         glass.isHidden = true
         glass.alpha = 0
         glass.isUserInteractionEnabled = false
+        glass.pauseRendering()
         glass.setCaptureExcludedViews([shadow])
         container.addSubview(glass)
+        glass.layoutIfNeeded()
         theseusView = glass
+    }
+
+    private func resolvedIsolatedBackingColor(for sourceView: UIView) -> CGColor? {
+        let traits = traitCollection
+        var cursor: UIView? = sourceView
+        var depth = 0
+        while let view = cursor, depth < 12 {
+            if let bg = view.backgroundColor {
+                let resolved = bg.resolvedColor(with: traits)
+                var alpha: CGFloat = 0
+                if resolved.getRed(nil, green: nil, blue: nil, alpha: &alpha), alpha > 0.05 {
+                    return view === sourceView && alpha >= 0.99 ? nil : resolved.cgColor
+                }
+            }
+            if let layerBg = view.layer.backgroundColor, layerBg.alpha > 0.05 {
+                return view === sourceView && layerBg.alpha >= 0.99 ? nil : layerBg
+            }
+            cursor = view.superview
+            depth += 1
+        }
+        let fallback = isDarkAppearance ? UIColor.secondarySystemGroupedBackground : UIColor.systemBackground
+        return fallback.resolvedColor(with: traits).cgColor
     }
 
     private func applyGlassMaterial() {
@@ -611,6 +739,7 @@ public class TheseusSwitch: UIControl {
         } else {
             pressBeginsAt = CACurrentMediaTime() + Self.pressDelay
             setupGlassIfNeeded()
+            theseusView?.prefetchDrawableIfNeeded()
             startGlassLink()
         }
     }
@@ -641,7 +770,11 @@ public class TheseusSwitch: UIControl {
         if !wasVisible {
             glassMotion = KnobGlassMotion(at: pressStartThumbX)
             glassMotion.target = pressTargetX
-            glassRevealed = prefersReducedMotion
+            // Keep the white knob until this specific press has a successful Metal frame.
+            glassRevealed = false
+            glassRevealTime = nil
+            glassPresentationGeneration += 1
+            let generation = glassPresentationGeneration
             let glassLayers = [glass.layer, glassShadowView?.layer].compactMap { $0 }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -653,10 +786,12 @@ public class TheseusSwitch: UIControl {
             glassShadowView?.isHidden = false
             glassShadowView?.layer.opacity = 0
             CATransaction.commit()
-            glass.onPresent = { [weak self] in
-                self?.revealGlass()
+            glass.onPresent = { [weak self, weak glass] in
+                guard let self = self, let glass = glass,
+                      self.theseusView === glass,
+                      self.glassPresentationGeneration == generation else { return }
+                self.revealGlass()
             }
-            glassStart = CACurrentMediaTime()
         }
         if let thumbX = pendingThumbX {
             pendingThumbX = nil
@@ -676,7 +811,9 @@ public class TheseusSwitch: UIControl {
     }
 
     private func revealGlass() {
-        guard let glass = theseusView, !glassRevealed, isLensVisible else { return }
+        if let owner = qqOwnerIsCurrent, !owner() { return }
+        guard let glass = theseusView, !glassRevealed, isLensVisible,
+              let window = window, glass.window === window, !glass.isHidden else { return }
         glassRevealed = true
         glass.onPresent = nil
         CATransaction.begin()
@@ -706,6 +843,10 @@ public class TheseusSwitch: UIControl {
     }
 
     private func stepGlass(by interval: TimeInterval) {
+        if let owner = qqOwnerIsCurrent, !owner() {
+            qqCancelNativeVisual()
+            return
+        }
         let now = CACurrentMediaTime()
         if let begins = pressBeginsAt, now >= begins {
             pressBeginsAt = nil
@@ -728,9 +869,6 @@ public class TheseusSwitch: UIControl {
         }
         glassMorph.step(by: interval)
         glassMotion.step(by: interval)
-        if !glassRevealed, glassMorph.phase == .pressing, CACurrentMediaTime() - glassStart >= Self.revealTimeout {
-            revealGlass()
-        }
         let lens = glassMorph.lens
         let fill = glassMorph.fill
 
@@ -779,9 +917,11 @@ public class TheseusSwitch: UIControl {
         glassShadowView?.layer.transform = transform
         glassShadowView?.layer.opacity = glassRevealed ? shadowOpacity : 0
         if !glassRevealed {
-            let grow = LensMorph.transform(mapping: thumbLayer.frame, onto: glassLocal)
-            thumbLayer.transform = LensMorph.lerp(CATransform3DIdentity, grow, lens)
-            thumbLayer.opacity = Float(max(fill, Self.unrevealedKnobOpacity))
+            // No successful frame (or non-Metal backend): use an opaque, draggable knob.
+            // During Clock recovery, follow the same spring until the glass is ready.
+            if clockReplayInFlight || qqCaptureSourceProvider != nil { setThumbX(glassMotion.position) }
+            thumbLayer.transform = CATransform3DIdentity
+            thumbLayer.opacity = 1
         }
         CATransaction.commit()
         setLensState(fill: fill, lens: lens)
@@ -803,7 +943,15 @@ public class TheseusSwitch: UIControl {
     }
 
     private func landGlass() {
+        if clockReplayInFlight {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            setThumbX(releaseTargetX)
+            CATransaction.commit()
+            clockReplayInFlight = false
+        }
         isLensVisible = false
+        glassPresentationGeneration += 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         thumbLayer.transform = CATransform3DIdentity
@@ -837,6 +985,8 @@ public class TheseusSwitch: UIControl {
         }
 
         isLensVisible = false
+        glassPresentationGeneration += 1
+        glass.onPresent = nil
         glass.continuousUpdate = false
 
         let animated = animated && !prefersReducedMotion
@@ -854,9 +1004,11 @@ public class TheseusSwitch: UIControl {
             x: targetThumbFrameLocal.width / finalFrameLocal.width,
             y: targetThumbFrameLocal.height / finalFrameLocal.height
         )
+        let generation = glassPresentationGeneration
         setGlassScale(scale, transition: transition) { [weak self] _ in
             guard let self = self else { return }
-            guard !self.isLensVisible else {
+            guard self.theseusView === glass, self.glassPresentationGeneration == generation,
+                  !self.isLensVisible else {
                 completion?()
                 return
             }
@@ -870,7 +1022,10 @@ public class TheseusSwitch: UIControl {
     }
 
     private func teardownGlass() {
+        clockReplayInFlight = false
         stopGlassLink()
+        glassPresentationGeneration += 1
+        theseusView?.onPresent = nil
         glassMorph.settle()
         glassRevealTime = nil
         pressBeginsAt = nil
@@ -898,6 +1053,12 @@ public class TheseusSwitch: UIControl {
         super.didMoveToWindow()
         if window == nil {
             teardownGlass()
+            isPressing = false
+            latchedDuringPress = false
+            releaseGeneration += 1
+            visuallyOn = _isOn
+            updateThumbPosition(animated: false)
+            updateTrackColor(animated: false)
         } else {
             MetalContext.prewarm()
         }
@@ -909,8 +1070,11 @@ public class TheseusSwitch: UIControl {
         visuallyOn = newValue
         updateTrackColor(animated: true)
         hapticFeedback.impact(.light)
+        let interactionGeneration = releaseGeneration
         onValueChanged?(newValue)
         sendActions(for: .valueChanged)
+        // A synchronous host callback can already have recycled this cell.
+        guard !isolatesClockCapture || interactionGeneration == releaseGeneration else { return }
 
         let finalThumbFrame = thumbFrame(x: newValue ? thumbOnX : thumbOffX)
         setThumbX(finalThumbFrame.origin.x, animated: !prefersReducedMotion)
@@ -920,7 +1084,60 @@ public class TheseusSwitch: UIControl {
         visuallyOn = on
         latchedDuringPress = true
         updateTrackColor(animated: true)
-        hapticFeedback.impact(.light)
+        if qqCaptureSourceProvider == nil { hapticFeedback.impact(.light) }
+    }
+
+    // QQ visuals observe native UISwitch input. These methods never compute a
+    // committed value, call onValueChanged, or send UIControl actions.
+    func qqBeginNativeTouch(at location: CGPoint) {
+        guard qqCaptureSourceProvider != nil, qqOwnerIsCurrent?() == true else { return }
+        // QQ may start the next native tap while this owner is still releasing.
+        // Retarget the existing lens/motion, not the committed-value endpoint:
+        // pressBegan's reuse reset tears down Metal and flashes the white thumb.
+        if isEnabled, isLensVisible || glassLink != nil,
+           let glass = theseusView, glass.superview === theseusContainer,
+           glass.sourceView === theseusSourceView {
+            releaseGeneration += 1
+            isPressing = true
+            latchedDuringPress = false
+            let pendingPress = pressBeginsAt
+            let x = isLensVisible ? glassMotion.position : thumbLayer.frame.origin.x
+            pressStartX = location.x
+            pressStartThumbX = min(max(x, thumbMinX), thumbMaxX)
+            pressTargetX = x
+            pendingThumbX = nil
+            pendingFlight = false
+            thumbLayer.removeAllAnimations()
+            setThumbX(pressStartThumbX)
+            glassMotion.target = x
+            beginPress()
+            // Keep an already scheduled first reveal; repeated quick taps must
+            // not postpone it indefinitely before the display link can fire.
+            if let pendingPress = pendingPress { pressBeginsAt = pendingPress }
+            return
+        }
+        pressBegan(at: location)
+    }
+
+    func qqMoveNativeTouch(to location: CGPoint) {
+        guard qqCaptureSourceProvider != nil, qqOwnerIsCurrent?() == true else { return }
+        pressMoved(to: location)
+    }
+
+    func qqEndNativeTouch(value: Bool, cancelled: Bool) {
+        guard qqCaptureSourceProvider != nil else { return }
+        guard qqOwnerIsCurrent?() == true else { qqCancelNativeVisual(); return }
+        guard isPressing else { synchronizeNativeValue(value); return }
+        isPressing = false
+        latchedDuringPress = false
+        _isOn = value
+        visuallyOn = value
+        animateRelease(to: value, cancelled: cancelled)
+    }
+
+    func qqCancelNativeVisual() {
+        guard qqCaptureSourceProvider != nil else { return }
+        synchronizeNativeValue(_isOn, force: true)
     }
 
     @objc private func handlePress(_ gesture: UILongPressGestureRecognizer) {
@@ -940,11 +1157,44 @@ public class TheseusSwitch: UIControl {
         }
     }
 
+    private func traceClockInteraction(_ event: String) {
+        #if NG_CLOCK_TRACE
+        guard isolatesClockCapture else { return }
+        let owner = superview.map { String(describing: Unmanaged.passUnretained($0).toOpaque()) } ?? "nil"
+        NSLog("[TheseusClock] %@ overlay=%@ on=%d thumbKeys=%@ fillKeys=%@",
+              event, owner, _isOn ? 1 : 0, (thumbLayer.animationKeys() ?? []).joined(separator: ","),
+              (fillLayer.animationKeys() ?? []).joined(separator: ","))
+        #endif
+    }
+
     private func pressBegan(at location: CGPoint) {
         guard isEnabled else { return }
+        traceClockInteraction("pressBegan")
+        // A reused cell can be in a different host while staying in the same window.
+        if let glass = theseusView,
+           glass.superview !== theseusContainer || glass.sourceView !== theseusSourceView {
+            teardownGlass()
+        }
+        if isolatesClockCapture || qqCaptureSourceProvider != nil {
+            // A new finger press supersedes every pending release from this
+            // switch. In particular, a very quick tap may never have reached
+            // showGlass(), leaving a pending target/flight behind.
+            releaseGeneration += 1
+            if isLensVisible || glassLink != nil || trackColorLink != nil || pendingThumbX != nil || pendingFlight {
+                teardownGlass()
+                visuallyOn = _isOn
+                updateThumbPosition(animated: false)
+                updateTrackColor(animated: false)
+            }
+        }
         isPressing = true
         latchedDuringPress = false
         releaseGeneration += 1
+        pendingThumbX = nil
+        pendingFlight = false
+        flightAt = nil
+        releaseAt = nil
+        flightStart = nil
         thumbLayer.removeAllAnimations()
         pressStartX = location.x
         pressStartThumbX = thumbLayer.frame.origin.x
@@ -980,6 +1230,7 @@ public class TheseusSwitch: UIControl {
 
     private func finishPress(cancelled: Bool) {
         guard isPressing else { return }
+        traceClockInteraction(cancelled ? "pressCancelled" : "pressEnded")
         isPressing = false
 
         let newValue = cancelled
@@ -989,15 +1240,60 @@ public class TheseusSwitch: UIControl {
         _isOn = newValue
         visuallyOn = newValue
 
+        let interactionGeneration = releaseGeneration
         if changed {
             hapticFeedback.impact(.light)
             onValueChanged?(newValue)
             sendActions(for: .valueChanged)
         }
+        // Never start a new release on a cell that was reset during commit.
+        guard !isolatesClockCapture || interactionGeneration == releaseGeneration else { return }
 
+        animateRelease(to: newValue, cancelled: cancelled)
+    }
+
+    /// Visual-only recovery after Clock replaces the cell during a real tap.
+    /// The logical value is already authoritative. Do not send events, change
+    /// the native switch, or emit another haptic. The ordinary reuse reset
+    /// remains able to cancel this replay at any time.
+    func replayClockTransition(to value: Bool) {
+        guard isolatesClockCapture, window != nil, isEnabled, !isPressing,
+              _isOn == value, !prefersReducedMotion, bounds.width > 0 else { return }
+        synchronizeNativeValue(value, force: true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        visuallyOn = !value
+        updateTrackColor(animated: false)
+        let startX = value ? thumbOffX : thumbOnX
+        setThumbX(startX, animated: false)
+        pressStartThumbX = startX
+        pressTargetX = startX
+        CATransaction.commit()
+        // Do not simulate another finger-down after the list has refreshed.
+        // Create the lens immediately and launch the normal release spring on
+        // its first step. Keep the white thumb moving until Metal presents.
+        setupGlassIfNeeded()
+        visuallyOn = value
+        guard theseusView != nil else {
+            animateRelease(to: value, cancelled: false)
+            return
+        }
+        clockReplayInFlight = true
+        releaseTargetX = value ? thumbOnX : thumbOffX
+        pressBeginsAt = nil
+        flightAt = nil
+        flightStart = nil
+        pendingThumbX = nil
+        pendingFlight = true
+        releaseAt = CACurrentMediaTime() + Self.clockReplayMorphTime
+        showGlass()
+        updateTrackColor(animated: true, duration: Self.trackColorDuration)
+    }
+
+    private func animateRelease(to newValue: Bool, cancelled: Bool) {
         let finalThumbFrame = thumbFrame(x: newValue ? thumbOnX : thumbOffX)
 
-        if cancelled || prefersReducedMotion {
+        if cancelled || prefersReducedMotion || theseusView == nil {
             stopGlassLink()
             glassMorph.settle()
             glassRevealTime = nil
@@ -1009,7 +1305,12 @@ public class TheseusSwitch: UIControl {
             flightStart = nil
             updateTrackColor(animated: true)
             setThumbX(finalThumbFrame.origin.x, animated: true)
-            hideGlass(toThumbFrame: finalThumbFrame, animated: true, duration: layout.transitionDuration)
+            if isLensVisible {
+                hideGlass(toThumbFrame: finalThumbFrame, animated: true, duration: layout.transitionDuration)
+            } else {
+                theseusView?.continuousUpdate = false
+                theseusView?.pauseRendering()
+            }
             return
         }
 

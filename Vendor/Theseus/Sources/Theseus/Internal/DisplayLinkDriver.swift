@@ -85,6 +85,7 @@ public final class DisplayLinkDriver {
     private let lock = NSRecursiveLock()
     private var currentFrameRate: Int = 0
     private var nextSequence: Int = 0
+    private(set) var currentTickTimestamp: CFTimeInterval?
 
     private init() {}
 
@@ -186,10 +187,18 @@ public final class DisplayLinkDriver {
         lock.unlock()
 
         let timestamp = displayLink.timestamp
+        currentTickTimestamp = timestamp
+        defer { currentTickTimestamp = nil }
         // Half a frame of slack so jitter never starves a subscriber at the display rate.
         let slack = displayLink.duration * 0.5
 
         for link in activeLinks {
+            // An earlier callback may invalidate this subscription during the
+            // same tick. Never deliver a stale callback from the snapshot.
+            lock.lock()
+            let stillActive = links[link.id]?.link === link && !link.isPaused
+            lock.unlock()
+            guard stillActive else { continue }
             let fps = max(link._preferredFramesPerSecond, 1)
             let interval = 1.0 / CFTimeInterval(fps)
             if let last = link.lastDeliveryTimestamp,

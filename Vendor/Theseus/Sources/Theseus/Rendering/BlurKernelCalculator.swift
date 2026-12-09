@@ -15,10 +15,11 @@ final class BlurKernelCalculator {
 
     func weightsBuffer(radius: Int, sigma: Float) -> MTLBuffer? {
         // Check cache validity - use exact match for sigma since it's user-provided
-        if let cachedRadius = lastComputedRadius,
+        if let buffer = weightsBufferCache,
+           let cachedRadius = lastComputedRadius,
            let cachedSigma = lastComputedSigma,
            radius == cachedRadius && sigma == cachedSigma {
-            return weightsBufferCache
+            return buffer
         }
 
         let weights = calculateWeights(radius: radius, sigma: sigma)

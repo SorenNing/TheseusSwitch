@@ -19,9 +19,9 @@ enum CaptureCompensation {
     }
 
     /// Call immediately ahead of `layer.render(in:)` and always pair with `end`.
-    static func begin(in root: UIView) -> [Entry] {
+    static func begin(in root: UIView, region: CGRect) -> [Entry] {
         var entries: [Entry] = []
-        apply(to: root, entries: &entries)
+        apply(to: root, root: root, region: region, entries: &entries)
         return entries
     }
 
@@ -39,10 +39,16 @@ enum CaptureCompensation {
         }
     }
 
-    private static func apply(to view: UIView, entries: inout [Entry]) {
+    private static func apply(to view: UIView, root: UIView, region: CGRect, entries: inout [Entry]) {
         guard !view.isHidden, view.alpha > 0.01 else { return }
 
-        if let effectView = view as? UIVisualEffectView, effectView.effect != nil {
+        // The bitmap is clipped to the active lens region. Do not temporarily
+        // replace images/effects in unrelated rows of a host list. Still visit
+        // children because a non-clipping view may have overflowing content.
+        let intersects = view.convert(view.bounds, to: root).intersects(region)
+        if !intersects && view.clipsToBounds { return }
+
+        if intersects, let effectView = view as? UIVisualEffectView, effectView.effect != nil {
             entries.append(Entry(
                 view: effectView,
                 originalColor: effectView.backgroundColor,
@@ -57,7 +63,7 @@ enum CaptureCompensation {
 
         // `layer.render` cannot read a CAMetalLayer, so the host is hidden and
         // a veil (or the glass's own snapshot) stands in.
-        if let glass = view as? TheseusView, let host = glass.captureMetalHost {
+        if intersects, let glass = view as? TheseusView, let host = glass.captureMetalHost {
             var entry = Entry(
                 view: glass,
                 originalColor: glass.backgroundColor,
@@ -82,7 +88,7 @@ enum CaptureCompensation {
 
         // `layer.render(in:)` applies template tints at display time, not into
         // `layer.contents`, so a pre-tinted `.alwaysOriginal` bitmap stands in.
-        if #available(iOS 13.0, *),
+        if intersects, #available(iOS 13.0, *),
            let imageView = view as? UIImageView,
            let image = imageView.image,
            image.renderingMode == .alwaysTemplate {
@@ -99,7 +105,7 @@ enum CaptureCompensation {
         }
 
         for subview in view.subviews {
-            apply(to: subview, entries: &entries)
+            apply(to: subview, root: root, region: region, entries: &entries)
         }
     }
 }

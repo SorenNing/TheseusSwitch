@@ -129,6 +129,14 @@ public class TheseusView: UIView {
         didSet { renderer?.didCapture = captureDidEnd }
     }
 
+    var captureBackingColorProvider: (() -> CGColor?)? {
+        didSet { renderer?.captureBackingColorProvider = captureBackingColorProvider }
+    }
+
+    func prefetchDrawableIfNeeded() {
+        renderer?.prefetchDrawableIfNeeded()
+    }
+
     /// Draws the layer a lens chain bends and composites over the glass, in
     /// the source view's coordinates.
     var captureItemLayer: ((CGContext, UIView) -> Void)? {
@@ -392,10 +400,12 @@ public class TheseusView: UIView {
         )
         renderer?.hostView = self
         renderer?.configuration = configuration
+        renderer?.usesNonblockingDrawableAcquisition = true
         renderer?.continuousUpdate = continuousUpdate
         renderer?.onPresent = onPresent
         renderer?.willCapture = captureWillBegin
         renderer?.didCapture = captureDidEnd
+        renderer?.captureBackingColorProvider = captureBackingColorProvider
         renderer?.drawItemLayer = captureItemLayer
         applySnapshotSetting()
         renderer?.isTintDimmed = tintAdjustmentMode == .dimmed

@@ -1,12 +1,14 @@
 import Metal
 import MetalKit
 import UIKit
+import QuartzCore
 import IOSurface
 import CoreVideo
 
 struct CaptureResult {
     let texture: MTLTexture
     let surface: IOSurface
+    let poolGeneration: UInt64
     let meanColor: CaptureColor
 }
 
@@ -41,49 +43,27 @@ enum CaptureStatistics {
 }
 
 private final class SurfacePool {
-    private var cache: [SurfaceDimensions: [IOSurface]] = [:]
-    private let lock = NSLock()
-    private let maxSurfacesPerSize = 5
+    private let cache = IdleResourceCache<SurfaceDimensions, IOSurface>(
+        maxBytes: 4 * 1024 * 1024, maxCount: 12
+    )
 
     struct SurfaceDimensions: Hashable {
         let width: Int
         let height: Int
     }
 
+    var generation: UInt64 { cache.generation }
+
     func requestSurface(dimensions: SurfaceDimensions) -> IOSurface? {
-        lock.lock()
-        defer { lock.unlock() }
-
-        if var available = cache[dimensions], !available.isEmpty {
-            let surface = available.removeLast()
-            cache[dimensions] = available
-            return surface
-        }
-
-        return makeSurface(dimensions: dimensions)
+        cache.take(dimensions) ?? makeSurface(dimensions: dimensions)
     }
 
-    func returnSurface(_ surface: IOSurface) {
-        lock.lock()
-        defer { lock.unlock() }
-
-        let dims = SurfaceDimensions(
-            width: IOSurfaceGetWidth(surface),
-            height: IOSurfaceGetHeight(surface)
-        )
-
-        guard (cache[dims]?.count ?? 0) < maxSurfacesPerSize else {
-            return
-        }
-
-        cache[dims, default: []].append(surface)
+    func returnSurface(_ surface: IOSurface, generation: UInt64) {
+        let dims = SurfaceDimensions(width: IOSurfaceGetWidth(surface), height: IOSurfaceGetHeight(surface))
+        cache.put(surface, key: dims, bytes: IOSurfaceGetAllocSize(surface), generation: generation)
     }
 
-    func clearCache() {
-        lock.lock()
-        defer { lock.unlock() }
-        cache.removeAll()
-    }
+    func clearCache() { cache.drain() }
 
     private func makeSurface(dimensions: SurfaceDimensions) -> IOSurface? {
         // Metal wants 16-byte row alignment
@@ -107,6 +87,7 @@ final class ViewLayerCapture {
 
     private let device: MTLDevice
     private let surfacePool = SurfacePool()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     init(device: MTLDevice) {
         self.device = device
@@ -120,16 +101,24 @@ final class ViewLayerCapture {
         from sourceView: UIView,
         region: CGRect,
         scale: CGFloat = 1.0,
-        excludedViews: [UIView] = []
+        excludedViews: [UIView] = [],
+        backingColor: CGColor? = nil
     ) -> CaptureResult? {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         let previousVisibility = excludedViews.map { $0.isHidden }
         excludedViews.forEach { $0.isHidden = true }
 
         // Must follow the exclusion hiding above so excluded subtrees are skipped.
-        let compensation = CaptureCompensation.begin(in: sourceView)
+        var compensation: [CaptureCompensation.Entry] = []
+        UIView.performWithoutAnimation {
+            compensation = CaptureCompensation.begin(in: sourceView, region: region)
+        }
 
         defer {
-            CaptureCompensation.end(compensation)
+            UIView.performWithoutAnimation { CaptureCompensation.end(compensation) }
             for (view, wasHidden) in zip(excludedViews, previousVisibility) {
                 view.isHidden = wasHidden
             }
@@ -146,17 +135,18 @@ final class ViewLayerCapture {
         guard pixelWidth > 0 && pixelHeight > 0 else { return nil }
 
         let dims = SurfacePool.SurfaceDimensions(width: pixelWidth, height: pixelHeight)
+        let generation = surfacePool.generation
         guard let surface = surfacePool.requestSurface(dimensions: dims) else {
             return nil
         }
 
-        guard IOSurfaceLock(surface, [], nil) == 0 else {
-            surfacePool.returnSurface(surface)
-            return nil
-        }
-
+        // Failed captures drop or recycle only after unlocking; successful ones
+        // are returned by the GPU completion callback.
+        guard IOSurfaceLock(surface, [], nil) == 0 else { return nil }
+        var handedOff = false
         defer {
             IOSurfaceUnlock(surface, [], nil)
+            if !handedOff { surfacePool.returnSurface(surface, generation: generation) }
         }
 
         let bytesPerRow = IOSurfaceGetBytesPerRow(surface)
@@ -169,14 +159,19 @@ final class ViewLayerCapture {
             height: pixelHeight,
             bitsPerComponent: 8,
             bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: colorSpace,
             bitmapInfo: bitmapInfo
         ) else {
-            surfacePool.returnSurface(surface)
             return nil
         }
 
-        ctx.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        let pixelRect = CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)
+        if let backingColor = backingColor {
+            ctx.setFillColor(backingColor)
+            ctx.fill(pixelRect)
+        } else {
+            ctx.clear(pixelRect)
+        }
         ctx.translateBy(x: 0, y: CGFloat(pixelHeight))
         ctx.scaleBy(x: renderScale, y: -renderScale)
         ctx.translateBy(x: -region.origin.x, y: -region.origin.y)
@@ -191,7 +186,12 @@ final class ViewLayerCapture {
             visible: CaptureEdges.visibleBounds(of: sourceView),
             scale: renderScale
         )
-        let meanColor = ctx.makeImage().map(CaptureStatistics.meanColor(of:)) ?? .grey(0.5)
+        let meanColor = BackgroundCaptureDraw.meanColor(
+            of: baseAddress,
+            width: pixelWidth,
+            height: pixelHeight,
+            bytesPerRow: bytesPerRow
+        )
 
         let texDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm,
@@ -207,15 +207,15 @@ final class ViewLayerCapture {
             iosurface: surface,
             plane: 0
         ) else {
-            surfacePool.returnSurface(surface)
             return nil
         }
 
-        return CaptureResult(texture: texture, surface: surface, meanColor: meanColor)
+        handedOff = true
+        return CaptureResult(texture: texture, surface: surface, poolGeneration: generation, meanColor: meanColor)
     }
 
-    func recycleSurface(_ surface: IOSurface) {
-        surfacePool.returnSurface(surface)
+    func recycleSurface(_ surface: IOSurface, generation: UInt64) {
+        surfacePool.returnSurface(surface, generation: generation)
     }
 
     func invalidate() {
