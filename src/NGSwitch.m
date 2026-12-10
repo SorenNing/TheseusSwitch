@@ -60,7 +60,7 @@ BOOL NGHasMetalLibrary(void) {
 @interface NGSwitchBinding : NSObject
 @property(nonatomic,weak) UISwitch *source;
 @property(nonatomic,strong) UIView *overlay;
-@property(nonatomic,weak) UIView *unclippedParent;
+@property(nonatomic,strong) NSHashTable<UIView *> *unclippedAncestors;
 @property(nonatomic) CGFloat originalAlpha;
 @property(nonatomic) BOOL originalAccessibility;
 @property(nonatomic) BOOL forwarding;
@@ -176,9 +176,50 @@ static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
     return table;
 }
 
+static void NGRestoreUnclippedAncestors(NGSwitchBinding *binding) {
+    if (!binding.unclippedAncestors) return;
+    for (UIView *view in binding.unclippedAncestors.allObjects) {
+        view.clipsToBounds = YES;
+    }
+    [binding.unclippedAncestors removeAllObjects];
+}
+
+static void NGUnclipTightAncestors(UIView *parent, NGSwitchBinding *binding) {
+    if (NGIsClock() || !parent || !binding) return;
+    if (!binding.unclippedAncestors) {
+        binding.unclippedAncestors = [NSHashTable weakObjectsHashTable];
+    }
+    NSHashTable<UIView *> *needed = [NSHashTable weakObjectsHashTable];
+    UIView *cursor = parent;
+    for (int depth = 0; cursor && depth < 3; depth++, cursor = cursor.superview) {
+        if ([cursor isKindOfClass:UIWindow.class] ||
+            [cursor isKindOfClass:UIScrollView.class] ||
+            [cursor.nextResponder isKindOfClass:UIViewController.class]) {
+            break;
+        }
+        BOOL tight = (cursor.bounds.size.width < 88.0 || cursor.bounds.size.height < 66.0);
+        BOOL plainRect = (cursor.layer.cornerRadius <= 0.5 && cursor.layer.mask == nil);
+        if (tight && plainRect && (cursor.clipsToBounds || [binding.unclippedAncestors containsObject:cursor])) {
+            [needed addObject:cursor];
+        }
+    }
+    for (UIView *oldView in binding.unclippedAncestors.allObjects) {
+        if (![needed containsObject:oldView]) {
+            oldView.clipsToBounds = YES;
+            [binding.unclippedAncestors removeObject:oldView];
+        }
+    }
+    for (UIView *view in needed.allObjects) {
+        if (view.clipsToBounds) view.clipsToBounds = NO;
+        [binding.unclippedAncestors addObject:view];
+    }
+}
+
 @implementation NGSwitchBinding
 - (void)dealloc {
-    if (_unclippedParent) _unclippedParent.clipsToBounds = YES;
+    for (UIView *view in _unclippedAncestors.allObjects) {
+        view.clipsToBounds = YES;
+    }
     [_overlay removeFromSuperview];
 }
 - (void)commit:(BOOL)value {
@@ -295,10 +336,7 @@ void NGRemoveSwitch(UISwitch *source) {
     NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     if (!binding) return;
     NGWithoutAnimation(^{
-        if (binding.unclippedParent) {
-            binding.unclippedParent.clipsToBounds = YES;
-            binding.unclippedParent = nil;
-        }
+        NGRestoreUnclippedAncestors(binding);
         [binding.overlay removeFromSuperview];
         objc_setAssociatedObject(source,&kNGBindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         source.alpha = binding.originalAlpha;
@@ -368,8 +406,14 @@ void NGRefreshSwitch(UISwitch *source) {
     if (NGIsQQSwitchHost()) { NGQQRefreshSwitch(source); return; }
     if (!NSThread.isMainThread || ![source isKindOfClass:UISwitch.class]) return;
     if (!NGSwitchEnabled()) { NGRemoveSwitch(source); return; }
-    if (!source.superview || !source.window || CGRectIsEmpty(source.bounds)) { NGRemoveSwitch(source); return; }
+    if (!source.superview || !source.window) { NGRemoveSwitch(source); return; }
     NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
+    if (CGRectIsEmpty(source.bounds)) {
+        if (binding && binding.overlay) {
+            NGWithoutAnimation(^{ binding.overlay.hidden = YES; });
+        }
+        return;
+    }
     BOOL newlyBound = !binding;
     if (!binding) {
         if (!NGHasMetalLibrary()) return; // Do not hide a working native control if resources are missing.
@@ -425,7 +469,11 @@ static void NGPerformRefresh(UISwitch *source) {
     if (!NSThread.isMainThread || !NGSwitchEnabled()) { NGRemoveSwitch(source); return; }
     NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
     if (!binding || binding.refreshing) return;
-    if (!source.superview || !source.window || CGRectIsEmpty(source.bounds) || !binding.overlay) { NGRemoveSwitch(source); return; }
+    if (!source.superview || !source.window || !binding.overlay) { NGRemoveSwitch(source); return; }
+    if (CGRectIsEmpty(source.bounds)) {
+        NGWithoutAnimation(^{ binding.overlay.hidden = YES; });
+        return;
+    }
     binding.refreshing = YES;
     UIView *parent = source.superview;
     // Do not call NGPerformRefresh transaction if nothing changed.
@@ -434,7 +482,15 @@ static void NGPerformRefresh(UISwitch *source) {
     center.x -= source.transform.tx;
     center.y -= source.transform.ty;
     BOOL hidden = source.hidden || CGRectIsEmpty(source.bounds);
+    BOOL needsReorder = NO;
+    if (binding.overlay.superview == parent) {
+        NSArray<UIView *> *siblings = parent.subviews;
+        NSUInteger overlayIdx = [siblings indexOfObjectIdenticalTo:binding.overlay];
+        NSUInteger sourceIdx = [siblings indexOfObjectIdenticalTo:source];
+        needsReorder = (overlayIdx == NSNotFound || sourceIdx == NSNotFound || overlayIdx <= sourceIdx);
+    }
     BOOL dirty = binding.overlay.superview != parent ||
+                 needsReorder ||
                  !CGRectEqualToRect(binding.overlay.bounds, (CGRect){CGPointZero, size}) ||
                  !CGPointEqualToPoint(binding.overlay.center, center) ||
                  !CGAffineTransformEqualToTransform(binding.overlay.transform, source.transform) ||
@@ -444,18 +500,13 @@ static void NGPerformRefresh(UISwitch *source) {
     if (dirty) {
         @try {
             NGWithoutAnimation(^{
-                if (binding.overlay.superview != parent) { [binding.overlay removeFromSuperview]; [parent insertSubview:binding.overlay aboveSubview:source]; }
-                if (!NGIsClock() && parent.clipsToBounds &&
-                    ![parent isKindOfClass:UIScrollView.class] &&
-                    ![parent isKindOfClass:UITableViewCell.class] &&
-                    ![parent isKindOfClass:UICollectionViewCell.class] &&
-                    (parent.bounds.size.width < 72.0 || parent.bounds.size.height < 46.0)) {
-                    if (binding.unclippedParent && binding.unclippedParent != parent) {
-                        binding.unclippedParent.clipsToBounds = YES;
-                    }
-                    parent.clipsToBounds = NO;
-                    binding.unclippedParent = parent;
+                if (binding.overlay.superview != parent) {
+                    [binding.overlay removeFromSuperview];
+                    [parent insertSubview:binding.overlay aboveSubview:source];
+                } else if (needsReorder) {
+                    [parent insertSubview:binding.overlay aboveSubview:source];
                 }
+                NGUnclipTightAncestors(parent, binding);
                 NGApplySwitchGeometry(source, binding, parent);
                 if (binding.overlay.userInteractionEnabled != source.userInteractionEnabled) binding.overlay.userInteractionEnabled = source.userInteractionEnabled;
                 binding.modifyingNative = YES;

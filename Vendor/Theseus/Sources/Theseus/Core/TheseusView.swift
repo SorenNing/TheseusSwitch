@@ -262,11 +262,23 @@ public class TheseusView: UIView {
         }
     }
 
+    var isUsingFallbackRenderer: Bool {
+        isUsingFallback || renderer == nil
+    }
+
     public override func didMoveToWindow() {
         super.didMoveToWindow()
 
         if let window = window {
             metalLayer?.contentsScale = window.screen.scale
+            setNeedsLayout()
+            if bounds.width > 0 && bounds.height > 0 {
+                layoutIfNeeded()
+            }
+            updateRenderingMode()
+            if !isUsingFallback && renderer == nil {
+                setupRenderer()
+            }
             startRenderingIfAllowed()
             renderer?.setNeedsRender()
         } else {

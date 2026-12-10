@@ -451,8 +451,9 @@ public class TheseusSwitch: UIControl {
                 if view is UITableViewCell || view is UICollectionViewCell {
                     return view
                 }
-                if localRow == nil && depth < 8 && !(view is UIWindow) && !(view.next is UIViewController) {
-                    let s = view.frame.size
+                if localRow == nil && depth < 8 && !(view is UIWindow) && !(view.next is UIViewController) &&
+                    !view.isHidden && view.alpha > 0.01 {
+                    let s = view.bounds.size
                     if s.width >= 90 && s.height >= 36 && s.height <= 280 {
                         localRow = view
                     }
@@ -804,7 +805,11 @@ public class TheseusSwitch: UIControl {
         if !wasVisible {
             stepGlass(by: Self.frameInterval)
             glass.layoutIfNeeded()
-            glass.renderNow()
+            if glass.isUsingFallbackRenderer {
+                revealGlass()
+            } else {
+                glass.renderNow()
+            }
             glassTime = CACurrentMediaTime()
         }
         startGlassLink()

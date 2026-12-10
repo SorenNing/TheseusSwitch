@@ -10,6 +10,7 @@ static NGHookFunction gNGHook;
 static BOOL NGIsClockHost(void);
 static BOOL NGAllowsApplicationHooks(void);
 static void NGVisitSwitches(UIView *root);
+static void NGVisitSwitchesBounded(UIView *root, NSUInteger maxNodes);
 static void NGClockNativeWithoutAnimation(void (^changes)(void));
 static void NGInstallMethod(Class cls, SEL sel, IMP replacement, IMP *original);
 static void NGInstallClockReuseHooks(void);
@@ -28,14 +29,12 @@ static BOOL NGAllowsApplicationHooks(void) {
     NSString *identifier = bundle.bundleIdentifier;
     NSString *path = bundle.bundlePath.lowercaseString;
     if (!identifier.length || ![path.pathExtension isEqualToString:@"app"] ||
-        [path containsString:@".appex/"] ||
+        [path containsString:@".appex/"] || [path containsString:@".xpc/"] ||
         [bundle.infoDictionary[@"NSExtension"] isKindOfClass:NSDictionary.class] ||
         [identifier isEqualToString:@"com.apple.springboard"] ||
         [NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]) return NO;
-    NSString *bundleExec = bundle.executablePath.stringByResolvingSymlinksInPath;
-    NSString *procArg0 = NSProcessInfo.processInfo.arguments.firstObject.stringByResolvingSymlinksInPath;
-    if (bundleExec.length && procArg0.length && [procArg0 hasPrefix:@"/"] &&
-        ![bundleExec isEqualToString:procArg0]) return NO;
+    NSString *procArg0 = NSProcessInfo.processInfo.arguments.firstObject.lowercaseString;
+    if (procArg0.length && ([procArg0 containsString:@".appex/"] || [procArg0 containsString:@".xpc/"])) return NO;
     for (NSString *keyboard in @[@"com.tencent.wetype", @"com.sogou.sogouinput",
             @"com.baidu.inputMethod", @"com.baidu.inputMethodiPhone",
             @"com.iflytek.inputime", @"com.touchtype.swiftkey",
@@ -47,13 +46,14 @@ static BOOL NGAllowsApplicationHooks(void) {
     return YES;
 }
 
-static void NGVisitSwitches(UIView *root) {
-    if (!root) return;
-    enum { kMaxNodes = 4096, kMaxDepth = 48 };
+static void NGVisitSwitchesBounded(UIView *root, NSUInteger maxNodes) {
+    if (!root || maxNodes == 0) return;
+    enum { kCapNodes = 4096, kMaxDepth = 48 };
+    NSUInteger limit = maxNodes > kCapNodes ? kCapNodes : maxNodes;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
-    NSUInteger depths[kMaxNodes];
+    NSUInteger depths[kCapNodes];
     depths[0] = 0;
-    for (NSUInteger i = 0; i < queue.count && i < kMaxNodes; i++) {
+    for (NSUInteger i = 0; i < queue.count && i < limit; i++) {
         UIView *view = queue[i];
         if ([view isKindOfClass:UISwitch.class]) {
             NGRefreshSwitch((UISwitch *)view);
@@ -63,11 +63,15 @@ static void NGVisitSwitches(UIView *root) {
         if (depth >= kMaxDepth) continue;
         NSArray<UIView *> *subviews = view.subviews;
         for (UIView *child in subviews) {
-            if (queue.count >= kMaxNodes) break;
+            if (queue.count >= limit) break;
             depths[queue.count] = depth + 1;
             [queue addObject:child];
         }
     }
+}
+
+static void NGVisitSwitches(UIView *root) {
+    NGVisitSwitchesBounded(root, 4096);
 }
 
 void NGRefreshAllSwitches(void) {
@@ -184,6 +188,14 @@ static void NGInstallMethod(Class cls, SEL sel, IMP replacement, IMP *original) 
     }
 }
 
+static void (*gVCDidAppear)(id, SEL, BOOL);
+static void NGViewControllerDidAppear(UIViewController *vc, SEL sel, BOOL animated) {
+    if (gVCDidAppear) gVCDidAppear(vc, sel, animated);
+    if (!NGSwitchEnabled() || NGIsClockHost()) return;
+    UIView *view = vc.viewIfLoaded;
+    if (view && view.window) NGVisitSwitchesBounded(view, 1024);
+}
+
 static void NGInstallClockReuseHooks(void) {
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"]) return;
     NGInstallMethod(NSClassFromString(@"MTAAlarmTableViewCell"), @selector(prepareForReuse),
@@ -238,20 +250,24 @@ __attribute__((constructor)) static void NGInitialize(void) {
             NGInstallMethod(sw,@selector(setBounds:),(IMP)NGSwitchBounds,(IMP *)&gSWBounds);
             NGInstallMethod(sw,@selector(setCenter:),(IMP)NGSwitchCenter,(IMP *)&gSWCenter);
             NGInstallMethod(sw,@selector(setTransform:),(IMP)NGSwitchTransform,(IMP *)&gSWTransform);
+            NGInstallMethod(UIViewController.class,@selector(viewDidAppear:),(IMP)NGViewControllerDidAppear,(IMP *)&gVCDidAppear);
         }
         NGInstallClockReuseHooks();
         if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"])
             dispatch_async(dispatch_get_main_queue(), ^{ NGInstallClockReuseHooks(); });
-        __block id activeObserver = nil;
-        activeObserver = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                                         object:nil
-                                                                          queue:NSOperationQueue.mainQueue
-                                                                     usingBlock:^(__unused NSNotification *note) {
-            if (activeObserver) {
-                [NSNotificationCenter.defaultCenter removeObserver:activeObserver];
-                activeObserver = nil;
-            }
+        __block BOOL didInitialDelayScan = NO;
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
             NGRefreshAllSwitches();
+            if (!didInitialDelayScan) {
+                didInitialDelayScan = YES;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    NGRefreshAllSwitches();
+                });
+            }
         }];
     });
 }

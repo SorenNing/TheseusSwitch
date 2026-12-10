@@ -221,6 +221,9 @@ final class TheseusRenderer: NSObject {
                       abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
                       abs(CGFloat(drawable.texture.height) - layer.drawableSize.height) < 0.5 else {
                     self.needsRender = true
+                    if self.isRendering || allowWhileIdle {
+                        self.requestPrefetchedDrawable(for: layer, allowWhileIdle: allowWhileIdle)
+                    }
                     return
                 }
                 self.prefetchedDrawable = drawable
