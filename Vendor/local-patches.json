@@ -45,7 +45,7 @@
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/MetalContext.swift": {
     "upstream_sha256": "7fb249905c5317ca14caf8c9bf734f73d03ab81a7634c47731f06cc0b391c2e3",
-    "patched_sha256": "d259415a1644a3547b54f3724d6fd5387f82e842513c74183902db0e32ce346d",
+    "patched_sha256": "72fbb052d40d90bc73838fab7a4499cae430f4a2d84689b5ada736f3eb65f51e",
     "reason": "Load embedded compiled Metal library from memory first before falling back to disk bundle, avoiding App Sandbox read failures."
   }
 }

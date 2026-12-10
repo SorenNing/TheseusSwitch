@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * _Nullable NGInstallPrefixPath(void);
 FOUNDATION_EXPORT NSBundle * _Nullable NGBundleResources(void);
 FOUNDATION_EXPORT const uint8_t * _Nullable NGEmbeddedMetallibBytes(size_t *outLength);
+FOUNDATION_EXPORT dispatch_data_t _Nullable NGCreateEmbeddedMetallibDispatchData(void);
 FOUNDATION_EXPORT BOOL NGHasMetalLibrary(void);
 FOUNDATION_EXPORT NSArray<NSString *> *NGPreferencePaths(void);
 FOUNDATION_EXPORT NSDictionary *NGReadPreferences(void);

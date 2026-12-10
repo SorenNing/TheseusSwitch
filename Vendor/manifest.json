@@ -29,7 +29,7 @@
   "Vendor/Theseus/Sources/Theseus/Rendering/BlurKernelCalculator.swift": "ba868f50a23d00404db2dd396f9638b769c73a69615937937f57d6fea8b08b00",
   "Vendor/Theseus/Sources/Theseus/Rendering/CaptureCompensation.swift": "befa1f53271969ca53a7cd0e153d1b536b7d65deb05c963e50ea3aea4d46cb5c",
   "Vendor/Theseus/Sources/Theseus/Rendering/CaptureEdges.swift": "16161b5857834e4502b61c2a598ffd0c93cef157bff658f414985386687a1754",
-  "Vendor/Theseus/Sources/Theseus/Rendering/MetalContext.swift": "d259415a1644a3547b54f3724d6fd5387f82e842513c74183902db0e32ce346d",
+  "Vendor/Theseus/Sources/Theseus/Rendering/MetalContext.swift": "72fbb052d40d90bc73838fab7a4499cae430f4a2d84689b5ada736f3eb65f51e",
   "Vendor/Theseus/Sources/Theseus/Rendering/ShaderTypes.swift": "f2d7f4514839afbf54c7f72bfb4dbcb867046d614311be1b547a090e83a6ed23",
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": "57f49ea4f8b9ef61af6aad7c2058afaf6562af878491198560759a25cd154a13",
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusTextureCache.swift": "6e0a5c5fef3db58304ebe85dd9e1823d4fb8106e0a533cc6d522f32c7adbe904",

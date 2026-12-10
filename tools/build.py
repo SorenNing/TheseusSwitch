@@ -174,7 +174,7 @@ class Build:
         if not data.startswith(b'MTLB'):
             raise RuntimeError('Invalid metallib for embedding: ' + str(metallib_path))
         out = self.obj / 'NGEmbeddedMetallib.c'
-        lines = ['#include <stddef.h>\n', '#include <stdint.h>\n\n',
+        lines = ['#include <dispatch/dispatch.h>\n', '#include <stddef.h>\n', '#include <stdint.h>\n\n',
                  f'static const uint8_t kNGEmbeddedMetallib[{len(data)}] = {{\n']
         for i in range(0, len(data), 16):
             chunk = ', '.join(f'0x{b:02x}' for b in data[i:i+16])
@@ -183,6 +183,9 @@ class Build:
         lines.append('const uint8_t *NGEmbeddedMetallibBytes(size_t *outLength) {\n')
         lines.append(f'    if (outLength) *outLength = {len(data)}u;\n')
         lines.append('    return kNGEmbeddedMetallib;\n')
+        lines.append('}\n\n')
+        lines.append('dispatch_data_t NGCreateEmbeddedMetallibDispatchData(void) {\n')
+        lines.append(f'    return dispatch_data_create(kNGEmbeddedMetallib, {len(data)}u, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);\n')
         lines.append('}\n')
         out.write_text(''.join(lines))
         return out

@@ -70,9 +70,7 @@ final class MetalContext {
     }
 
     private static func loadMetalLibrary(device: MTLDevice) -> MTLLibrary? {
-        var embeddedLength: Int = 0
-        if let rawPtr = NGEmbeddedMetallibBytes(&embeddedLength), embeddedLength >= 4 {
-            let dispatchData = dispatch_data_create(rawPtr, embeddedLength, nil, nil)
+        if let dispatchData = NGCreateEmbeddedMetallibDispatchData() {
             do {
                 return try device.makeLibrary(data: dispatchData)
             } catch {
