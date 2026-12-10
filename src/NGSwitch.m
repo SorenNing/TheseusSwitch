@@ -50,9 +50,17 @@ static void NGWithoutAnimation(void (^changes)(void)) {
 }
 static void NGScheduleSwitchSyncAfter(UISwitch *source, NSTimeInterval delay);
 
+BOOL NGHasMetalLibrary(void) {
+    size_t len = 0;
+    const uint8_t *bytes = NGEmbeddedMetallibBytes(&len);
+    if (bytes && len >= 4) return YES;
+    return NGBundleResources() != nil;
+}
+
 @interface NGSwitchBinding : NSObject
 @property(nonatomic,weak) UISwitch *source;
 @property(nonatomic,strong) UIView *overlay;
+@property(nonatomic,weak) UIView *unclippedParent;
 @property(nonatomic) CGFloat originalAlpha;
 @property(nonatomic) BOOL originalAccessibility;
 @property(nonatomic) BOOL forwarding;
@@ -169,7 +177,10 @@ static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
 }
 
 @implementation NGSwitchBinding
-- (void)dealloc { [_overlay removeFromSuperview]; }
+- (void)dealloc {
+    if (_unclippedParent) _unclippedParent.clipsToBounds = YES;
+    [_overlay removeFromSuperview];
+}
 - (void)commit:(BOOL)value {
     UISwitch *source = self.source;
     if (!source || !source.enabled || !source.userInteractionEnabled || self.forwarding || self.overlay.hidden) return;
@@ -284,6 +295,10 @@ void NGRemoveSwitch(UISwitch *source) {
     NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     if (!binding) return;
     NGWithoutAnimation(^{
+        if (binding.unclippedParent) {
+            binding.unclippedParent.clipsToBounds = YES;
+            binding.unclippedParent = nil;
+        }
         [binding.overlay removeFromSuperview];
         objc_setAssociatedObject(source,&kNGBindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         source.alpha = binding.originalAlpha;
@@ -357,7 +372,7 @@ void NGRefreshSwitch(UISwitch *source) {
     NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     BOOL newlyBound = !binding;
     if (!binding) {
-        if (!NGBundleResources()) return; // Do not hide a working native control if resources are missing.
+        if (!NGHasMetalLibrary()) return; // Do not hide a working native control if resources are missing.
         binding = [NGSwitchBinding new]; binding.source = source;
         binding.originalAlpha = source.alpha; binding.originalAccessibility = source.isAccessibilityElement;
         Class component = NGSwitchComponentClass(); if (!component) return;
@@ -430,6 +445,17 @@ static void NGPerformRefresh(UISwitch *source) {
         @try {
             NGWithoutAnimation(^{
                 if (binding.overlay.superview != parent) { [binding.overlay removeFromSuperview]; [parent insertSubview:binding.overlay aboveSubview:source]; }
+                if (!NGIsClock() && parent.clipsToBounds &&
+                    ![parent isKindOfClass:UIScrollView.class] &&
+                    ![parent isKindOfClass:UITableViewCell.class] &&
+                    ![parent isKindOfClass:UICollectionViewCell.class] &&
+                    (parent.bounds.size.width < 72.0 || parent.bounds.size.height < 46.0)) {
+                    if (binding.unclippedParent && binding.unclippedParent != parent) {
+                        binding.unclippedParent.clipsToBounds = YES;
+                    }
+                    parent.clipsToBounds = NO;
+                    binding.unclippedParent = parent;
+                }
                 NGApplySwitchGeometry(source, binding, parent);
                 if (binding.overlay.userInteractionEnabled != source.userInteractionEnabled) binding.overlay.userInteractionEnabled = source.userInteractionEnabled;
                 binding.modifyingNative = YES;

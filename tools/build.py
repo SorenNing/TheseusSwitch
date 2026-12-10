@@ -169,9 +169,29 @@ class Build:
                  'CFBundleName': bundle.stem, 'CFBundlePackageType': 'BNDL', 'CFBundleVersion': CONFIG['version']}))
         return destination
 
+    def embedded_metallib_source(self, metallib_path):
+        data = Path(metallib_path).read_bytes()
+        if not data.startswith(b'MTLB'):
+            raise RuntimeError('Invalid metallib for embedding: ' + str(metallib_path))
+        out = self.obj / 'NGEmbeddedMetallib.c'
+        lines = ['#include <stddef.h>\n', '#include <stdint.h>\n\n',
+                 f'static const uint8_t kNGEmbeddedMetallib[{len(data)}] = {{\n']
+        for i in range(0, len(data), 16):
+            chunk = ', '.join(f'0x{b:02x}' for b in data[i:i+16])
+            lines.append(f'    {chunk},\n')
+        lines.append('};\n\n')
+        lines.append('const uint8_t *NGEmbeddedMetallibBytes(size_t *outLength) {\n')
+        lines.append(f'    if (outLength) *outLength = {len(data)}u;\n')
+        lines.append('    return kNGEmbeddedMetallib;\n')
+        lines.append('}\n')
+        out.write_text(''.join(lines))
+        return out
+
     def core(self):
+        self.resources(self.out/'TheseusSwitchResources.bundle')
+        embedded = self.embedded_metallib_source(self.out/'TheseusSwitchResources.bundle/default.metallib')
         self.swift_library()
-        objects = self.compile(self.src['core'])
+        objects = self.compile(list(self.src['core']) + [embedded])
         self.objects = objects
         dylib = self.out/'TheseusSwitch.dylib'
         cmd = self.tool('clang++')+self.linkbase+['-dynamiclib', '-Wl,-install_name,@rpath/TheseusSwitch.dylib',
@@ -179,7 +199,6 @@ class Build:
         self.run(cmd)
         self.run(['codesign', '--force', '--sign', '-', '--timestamp=none', dylib])
         self.run(['codesign', '--verify', '--strict', '--verbose=4', dylib])
-        self.resources(self.out/'TheseusSwitchResources.bundle')
         return dylib
 
     def preferences(self):

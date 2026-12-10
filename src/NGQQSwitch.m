@@ -193,7 +193,7 @@ void NGQQRefreshSwitch(UISwitch *source) {
     NGQQBinding *binding = objc_getAssociatedObject(source, &kNGQQBinding);
     if (binding.refreshing) return;
     if (!binding) {
-        if (!NGBundleResources()) return;
+        if (!NGHasMetalLibrary()) return;
         static Class qqSwitchClass;
         if (!qqSwitchClass) qqSwitchClass = NSClassFromString(@"NGQQTheseusSwitch");
         Class cls = qqSwitchClass; if (!cls) return;

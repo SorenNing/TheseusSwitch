@@ -1,6 +1,6 @@
 Package: com.ning.theseusswitch
-Name: TheseusSwitch
-Version: 0.1.4
+Name: 27液态开关
+Version: 1.6
 Architecture: iphoneos-arm64e
 Description: Standalone original Theseus switch integration.
 Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader

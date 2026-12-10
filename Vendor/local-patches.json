@@ -1,8 +1,8 @@
 {
   "Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift": {
     "upstream_sha256": "5349ffd26f8dd122e70d4158f5bd432d07190564a7c5998323d0db1217d48e65",
-    "patched_sha256": "0356d00525ab53bbd7549639d22e7affe2ef90ddc9c0d7ce55ca8dbe4cd39be7",
-    "reason": "Retain Clock/QQ contracts; enable global row-scoped capture with non-cell container fallback and opaque backing color resolution; pause hidden glass before insertion; reset pending press/flight state on re-press; warm-prefetch drawable during pressDelay. Shaders and motion constants unchanged."
+    "patched_sha256": "a9ab3536af0118cdce785bff463bc12ddd9f72c015b03c1e40cf335a288e57e2",
+    "reason": "Retain Clock/QQ contracts; enable global row-scoped capture with deeper non-cell container and pageSourceView fallback plus opaque backing color resolution; pause hidden glass before insertion; reset pending press/flight state on re-press; warm-prefetch drawable during pressDelay. Shaders and motion constants unchanged."
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
@@ -42,5 +42,10 @@
     "upstream_sha256": "c27721d6daa4aae7b16188405d99e2c7e197b335fdf69cde97213ded29a05ff4",
     "patched_sha256": "ba868f50a23d00404db2dd396f9638b769c73a69615937937f57d6fea8b08b00",
     "reason": "Retry failed Metal buffer allocation instead of caching nil."
+  },
+  "Vendor/Theseus/Sources/Theseus/Rendering/MetalContext.swift": {
+    "upstream_sha256": "7fb249905c5317ca14caf8c9bf734f73d03ab81a7634c47731f06cc0b391c2e3",
+    "patched_sha256": "d259415a1644a3547b54f3724d6fd5387f82e842513c74183902db0e32ce346d",
+    "reason": "Load embedded compiled Metal library from memory first before falling back to disk bundle, avoiding App Sandbox read failures."
   }
 }

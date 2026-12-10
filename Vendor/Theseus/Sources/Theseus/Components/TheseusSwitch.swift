@@ -451,9 +451,9 @@ public class TheseusSwitch: UIControl {
                 if view is UITableViewCell || view is UICollectionViewCell {
                     return view
                 }
-                if localRow == nil && depth < 4 && !(view is UIWindow) && !(view.next is UIViewController) {
+                if localRow == nil && depth < 8 && !(view is UIWindow) && !(view.next is UIViewController) {
                     let s = view.frame.size
-                    if s.width >= 90 && s.height >= 36 && s.height <= 220 {
+                    if s.width >= 90 && s.height >= 36 && s.height <= 280 {
                         localRow = view
                     }
                 }
@@ -461,8 +461,8 @@ public class TheseusSwitch: UIControl {
                 depth += 1
             }
             // For non-UIKit-cell implementations, prefer a row-sized local container
-            // rather than capturing a tiny wrapper or the full screen.
-            return localRow ?? superview ?? self
+            // or page source view rather than capturing a tiny 63x28 wrapper.
+            return localRow ?? pageSourceView ?? superview ?? self
         }
         return pageSourceView
     }

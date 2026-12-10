@@ -11,13 +11,13 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>TheseusSwitch</string>
+	<string>27液态开关</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.4</string>
+	<string>1.6</string>
 	<key>CFBundleVersion</key>
-	<string>0.1.4</string>
+	<string>1.6</string>
 	<key>NSPrincipalClass</key>
 	<string>NGRootListController</string>
 </dict>

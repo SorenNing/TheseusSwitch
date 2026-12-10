@@ -70,6 +70,16 @@ final class MetalContext {
     }
 
     private static func loadMetalLibrary(device: MTLDevice) -> MTLLibrary? {
+        var embeddedLength: Int = 0
+        if let rawPtr = NGEmbeddedMetallibBytes(&embeddedLength), embeddedLength >= 4 {
+            let dispatchData = dispatch_data_create(rawPtr, embeddedLength, nil, nil)
+            do {
+                return try device.makeLibrary(data: dispatchData)
+            } catch {
+                print("MetalContext: Failed to load embedded metallib: \(error)")
+            }
+        }
+
         let bundle = Bundle.module
 
         if let libraryURL = bundle.url(forResource: "default", withExtension: "metallib") {

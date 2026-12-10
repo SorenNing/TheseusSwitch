@@ -32,8 +32,10 @@ static BOOL NGAllowsApplicationHooks(void) {
         [bundle.infoDictionary[@"NSExtension"] isKindOfClass:NSDictionary.class] ||
         [identifier isEqualToString:@"com.apple.springboard"] ||
         [NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]) return NO;
-    NSString *executable = bundle.executableURL.lastPathComponent;
-    if (!executable.length || ![executable isEqualToString:NSProcessInfo.processInfo.processName]) return NO;
+    NSString *bundleExec = bundle.executablePath.stringByResolvingSymlinksInPath;
+    NSString *procArg0 = NSProcessInfo.processInfo.arguments.firstObject.stringByResolvingSymlinksInPath;
+    if (bundleExec.length && procArg0.length && [procArg0 hasPrefix:@"/"] &&
+        ![bundleExec isEqualToString:procArg0]) return NO;
     for (NSString *keyboard in @[@"com.tencent.wetype", @"com.sogou.sogouinput",
             @"com.baidu.inputMethod", @"com.baidu.inputMethodiPhone",
             @"com.iflytek.inputime", @"com.touchtype.swiftkey",
@@ -205,7 +207,17 @@ __attribute__((constructor)) static void NGInitialize(void) {
             CFSTR("com.ning.theseusswitch/changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
         gNGHook = (NGHookFunction)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
         if (!gNGHook) {
-            for (NSString *path in @[@"/usr/lib/libsubstrate.dylib",@"/var/jb/usr/lib/libsubstrate.dylib"]) {
+            NSMutableArray<NSString *> *hookLibs = [NSMutableArray array];
+            NSString *prefix = NGInstallPrefixPath();
+            if (prefix.length) {
+                [hookLibs addObject:[prefix stringByAppendingPathComponent:@"usr/lib/libsubstrate.dylib"]];
+                [hookLibs addObject:[prefix stringByAppendingPathComponent:@"usr/lib/libellekit.dylib"]];
+            }
+            [hookLibs addObjectsFromArray:@[@"/usr/lib/libsubstrate.dylib",
+                                            @"/var/jb/usr/lib/libsubstrate.dylib",
+                                            @"/var/jb/usr/lib/libellekit.dylib",
+                                            @"/usr/lib/libellekit.dylib"]];
+            for (NSString *path in hookLibs) {
                 void *handle = dlopen(path.UTF8String,RTLD_NOW|RTLD_LOCAL);
                 if (handle) gNGHook = (NGHookFunction)dlsym(handle,"MSHookMessageEx");
                 if (gNGHook) break;
@@ -230,6 +242,17 @@ __attribute__((constructor)) static void NGInitialize(void) {
         NGInstallClockReuseHooks();
         if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"])
             dispatch_async(dispatch_get_main_queue(), ^{ NGInstallClockReuseHooks(); });
+        __block id activeObserver = nil;
+        activeObserver = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                                         object:nil
+                                                                          queue:NSOperationQueue.mainQueue
+                                                                     usingBlock:^(__unused NSNotification *note) {
+            if (activeObserver) {
+                [NSNotificationCenter.defaultCenter removeObserver:activeObserver];
+                activeObserver = nil;
+            }
+            NGRefreshAllSwitches();
+        }];
     });
 }
 #endif
