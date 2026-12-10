@@ -61,6 +61,7 @@ BOOL NGHasMetalLibrary(void) {
 @property(nonatomic,weak) UISwitch *source;
 @property(nonatomic,strong) UIView *overlay;
 @property(nonatomic,strong) NSHashTable<UIView *> *unclippedAncestors;
+@property(nonatomic,weak) UIView *unclippedParent;
 @property(nonatomic) CGFloat originalAlpha;
 @property(nonatomic) BOOL originalAccessibility;
 @property(nonatomic) BOOL forwarding;
@@ -177,6 +178,7 @@ static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
 }
 
 static void NGRestoreUnclippedAncestors(NGSwitchBinding *binding) {
+    binding.unclippedParent = nil;
     if (!binding.unclippedAncestors) return;
     for (UIView *view in binding.unclippedAncestors.allObjects) {
         view.clipsToBounds = YES;
@@ -186,6 +188,13 @@ static void NGRestoreUnclippedAncestors(NGSwitchBinding *binding) {
 
 static void NGUnclipTightAncestors(UIView *parent, NGSwitchBinding *binding) {
     if (NGIsClock() || !parent || !binding) return;
+    if (binding.unclippedParent == parent) {
+        for (UIView *view in binding.unclippedAncestors.allObjects) {
+            if (view.clipsToBounds) view.clipsToBounds = NO;
+        }
+        return;
+    }
+    binding.unclippedParent = parent;
     if (!binding.unclippedAncestors) {
         binding.unclippedAncestors = [NSHashTable weakObjectsHashTable];
     }
@@ -398,7 +407,13 @@ void NGSyncSwitchGeometry(UISwitch *source) {
     // Leave that proven path unchanged in this targeted fix.
     if (!NSThread.isMainThread || NGIsClock() || !NGSwitchEnabled()) return;
     if (!source.window) return;
-    if (!objc_getAssociatedObject(source, &kNGBindingKey)) { NGRefreshSwitch(source); return; }
+    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+    if (!binding) { NGRefreshSwitch(source); return; }
+    UIView *parent = source.superview;
+    if (parent && binding.overlay && binding.overlay.superview == parent && !binding.refreshing) {
+        NGWithoutAnimation(^{ NGApplySwitchGeometry(source, binding, parent); });
+        return;
+    }
     NGScheduleRefresh(source);
 }
 
@@ -529,6 +544,30 @@ BOOL NGHandleSwitchAlpha(UISwitch *source, CGFloat alpha) {
     binding.originalAlpha = alpha;
     NGScheduleSwitchSync(source);
     return YES;
+}
+
+void NGClockResetAlarmCellForRow(UIView *view) {
+    if (!NGIsClock() || !NSThread.isMainThread || !view) return;
+    if ([view isKindOfClass:UISwitch.class]) {
+        UISwitch *source = (UISwitch *)view;
+        NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+        if (binding) {
+            id<NGSwitchComponent> component = (id)binding.overlay;
+            // Preserve live glass animation when Clock reloads the same cell in-place
+            // with the already-committed switch value.
+            if (source.isOn == [component isOn]) {
+                NGClockTrace(source, binding.overlay, @"cellForRowKeepLive");
+                return;
+            }
+            binding.clockResetVersion++;
+            NGWithoutAnimation(^{
+                [component resetForClockReuse:source.isOn];
+                NGClockTrace(source, binding.overlay, @"cellForRowMismatchReset");
+            });
+        }
+        return;
+    }
+    for (UIView *child in [view.subviews copy]) NGClockResetAlarmCellForRow(child);
 }
 
 // UITableView may reuse the very same UISwitch, superview and binding for

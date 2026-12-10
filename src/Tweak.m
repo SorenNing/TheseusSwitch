@@ -169,7 +169,7 @@ static void NGAlarmPrepareForReuse(UITableViewCell *cell, SEL sel) {
 }
 static UITableViewCell *NGAlarmCellForRow(id controller, SEL sel, UITableView *table, NSIndexPath *path) {
     UITableViewCell *cell = gAlarmCellForRow(controller,sel,table,path);
-    NGClockResetAlarmCell(cell);
+    NGClockResetAlarmCellForRow(cell);
     NGClockScheduleReplay(table);
     return cell;
 }
@@ -186,14 +186,6 @@ static void NGInstallMethod(Class cls, SEL sel, IMP replacement, IMP *original) 
         IMP prev = method_setImplementation(own, replacement);
         if (prev && prev != replacement) *original = prev;
     }
-}
-
-static void (*gVCDidAppear)(id, SEL, BOOL);
-static void NGViewControllerDidAppear(UIViewController *vc, SEL sel, BOOL animated) {
-    if (gVCDidAppear) gVCDidAppear(vc, sel, animated);
-    if (!NGSwitchEnabled() || NGIsClockHost()) return;
-    UIView *view = vc.viewIfLoaded;
-    if (view && view.window) NGVisitSwitchesBounded(view, 1024);
 }
 
 static void NGInstallClockReuseHooks(void) {
@@ -250,24 +242,22 @@ __attribute__((constructor)) static void NGInitialize(void) {
             NGInstallMethod(sw,@selector(setBounds:),(IMP)NGSwitchBounds,(IMP *)&gSWBounds);
             NGInstallMethod(sw,@selector(setCenter:),(IMP)NGSwitchCenter,(IMP *)&gSWCenter);
             NGInstallMethod(sw,@selector(setTransform:),(IMP)NGSwitchTransform,(IMP *)&gSWTransform);
-            NGInstallMethod(UIViewController.class,@selector(viewDidAppear:),(IMP)NGViewControllerDidAppear,(IMP *)&gVCDidAppear);
         }
         NGInstallClockReuseHooks();
         if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"])
             dispatch_async(dispatch_get_main_queue(), ^{ NGInstallClockReuseHooks(); });
-        __block BOOL didInitialDelayScan = NO;
+        __block BOOL didInitialScan = NO;
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *note) {
+            if (didInitialScan) return;
+            didInitialScan = YES;
             NGRefreshAllSwitches();
-            if (!didInitialDelayScan) {
-                didInitialDelayScan = YES;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    NGRefreshAllSwitches();
-                });
-            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                NGRefreshAllSwitches();
+            });
         }];
     });
 }

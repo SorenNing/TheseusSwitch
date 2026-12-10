@@ -233,20 +233,26 @@ final class TheseusRenderer: NSObject {
         }
     }
 
-    private func takePrefetchedDrawable(for layer: CAMetalLayer) -> CAMetalDrawable? {
+    private func takePrefetchedDrawable(for layer: CAMetalLayer, allowSyncFallback: Bool = false) -> CAMetalDrawable? {
         guard usesNonblockingDrawableAcquisition else { return layer.nextDrawable() }
-        guard let drawable = prefetchedDrawable else {
-            requestPrefetchedDrawable(for: layer)
-            return nil
+        if let drawable = prefetchedDrawable {
+            prefetchedDrawable = nil
+            if abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
+               abs(CGFloat(drawable.texture.height) - layer.drawableSize.height) < 0.5 {
+                requestPrefetchedDrawable(for: layer)
+                return drawable
+            }
         }
-        prefetchedDrawable = nil
-        guard abs(CGFloat(drawable.texture.width) - layer.drawableSize.width) < 0.5,
-              abs(CGFloat(drawable.texture.height) - layer.drawableSize.height) < 0.5 else {
-            requestPrefetchedDrawable(for: layer)
-            return nil
+        if allowSyncFallback, layer.drawableSize.width > 0, layer.drawableSize.height > 0 {
+            if let syncDrawable = layer.nextDrawable(),
+               abs(CGFloat(syncDrawable.texture.width) - layer.drawableSize.width) < 0.5,
+               abs(CGFloat(syncDrawable.texture.height) - layer.drawableSize.height) < 0.5 {
+                requestPrefetchedDrawable(for: layer)
+                return syncDrawable
+            }
         }
         requestPrefetchedDrawable(for: layer)
-        return drawable
+        return nil
     }
 
     func stopRendering(scheduleCleanup: Bool = true) {
@@ -339,13 +345,13 @@ final class TheseusRenderer: NSObject {
     func renderNow() {
         guard isRendering, !isPausedExternally else { return }
         needsRender = true
-        render()
+        render(forceImmediate: true)
     }
 
     private func onPrefetchedDrawableReady() {
         guard isRendering, !isPausedExternally, !isShuttingDown,
               needsRender, hostView?.isHidden == false else { return }
-        render()
+        render(forceImmediate: true)
     }
 
     func updateSourceView(_ view: UIView?) {
@@ -382,18 +388,18 @@ final class TheseusRenderer: NSObject {
         setNeedsRender()
     }
 
-    private func render() {
+    private func render(forceImmediate: Bool = false) {
         guard !isShuttingDown else { return }
         if hostView?.isHidden == true { return }
         let tick = DisplayLinkDriver.shared.currentTickTimestamp
-        if let tick = tick, lastRenderedDisplayTimestamp == tick { return }
-        guard shouldRender() else { return }
+        if !forceImmediate, let tick = tick, lastRenderedDisplayTimestamp == tick { return }
+        guard forceImmediate || shouldRender() else { return }
 
         let framesInFlight = frameCounter - lastCompletedFrame
         guard framesInFlight < Self.maxFramesInFlight else { return }
 
         guard let metalLayer = metalLayer,
-              let drawable = takePrefetchedDrawable(for: metalLayer) else {
+              let drawable = takePrefetchedDrawable(for: metalLayer, allowSyncFallback: forceImmediate) else {
             return
         }
 
@@ -636,8 +642,8 @@ final class TheseusRenderer: NSObject {
             commandBuffer.present(drawable)
         }
         if compositeEncoded, let onPresent = onPresent {
-            commandBuffer.addCompletedHandler { buffer in
-                guard buffer.status == .completed else { return }
+            commandBuffer.addScheduledHandler { buffer in
+                guard buffer.status != .error else { return }
                 DispatchQueue.main.async(execute: onPresent)
             }
         }

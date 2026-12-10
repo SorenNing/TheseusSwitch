@@ -1,13 +1,13 @@
 {
   "Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift": {
     "upstream_sha256": "5349ffd26f8dd122e70d4158f5bd432d07190564a7c5998323d0db1217d48e65",
-    "patched_sha256": "1690dfd87f2cd4c9b29eb9f94c29574a95639f990df311c9379d953b1d3b47ce",
+    "patched_sha256": "a40aa39f549906d8291a4cb10cccffc9039db53a8ce4aa3d9615467fa72654be",
     "reason": "Retain Clock/QQ contracts; enable global row-scoped capture with deeper non-cell container and pageSourceView fallback plus opaque backing color resolution; pause hidden glass before insertion; reset pending press/flight state on re-press; warm-prefetch drawable during pressDelay. Shaders and motion constants unchanged."
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",
     "reason": "Register Metal drain completion before commit; support global nonblocking off-main drawable prefetch with immediate ready-render callback and backingColor forwarding. Shaders, resolution and spring curves unchanged.",
-    "patched_sha256": "11a8d9d0938e1e171943272b4b8895442eef9f7519de3021df99e7e6a051a3a9"
+    "patched_sha256": "a80d19e135edf59d65e9b78103da92191c4a551e06330bc8dca5da756296b082"
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/BackgroundCaptureDraw.swift": {
     "upstream_sha256": "adc48d72a6dd63fca5285e19b6d575a540254c3a756e1d9735b885b8f3614465",
@@ -26,7 +26,7 @@
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/CaptureCompensation.swift": {
     "upstream_sha256": "d6b79de21e7ef1dce05401ba0417de00f174242c909759b03781e0d07c874eff",
-    "patched_sha256": "befa1f53271969ca53a7cd0e153d1b536b7d65deb05c963e50ea3aea4d46cb5c"
+    "patched_sha256": "7388209f1d317f399db431728a52ced8a83093aba3cccb68addbbe9365e3e023"
   },
   "Vendor/Theseus/Sources/Theseus/Internal/DisplayLinkDriver.swift": {
     "upstream_sha256": "7709eef8fbf779729c30d03f55d8e5a62af3ea92e15ecbb2b0c957ae829a7ac0",

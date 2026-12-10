@@ -21,7 +21,7 @@ enum CaptureCompensation {
     /// Call immediately ahead of `layer.render(in:)` and always pair with `end`.
     static func begin(in root: UIView, region: CGRect) -> [Entry] {
         var entries: [Entry] = []
-        apply(to: root, root: root, region: region, entries: &entries)
+        apply(to: root, root: root, region: region, depth: 0, entries: &entries)
         return entries
     }
 
@@ -39,8 +39,10 @@ enum CaptureCompensation {
         }
     }
 
-    private static func apply(to view: UIView, root: UIView, region: CGRect, entries: inout [Entry]) {
-        guard !view.isHidden, view.alpha > 0.01 else { return }
+    private static let maxTraversalDepth = 16
+
+    private static func apply(to view: UIView, root: UIView, region: CGRect, depth: Int, entries: inout [Entry]) {
+        guard depth < maxTraversalDepth, !view.isHidden, view.alpha > 0.01, !view.bounds.isEmpty else { return }
 
         // The bitmap is clipped to the active lens region. Do not temporarily
         // replace images/effects in unrelated rows of a host list. Still visit
@@ -105,7 +107,7 @@ enum CaptureCompensation {
         }
 
         for subview in view.subviews {
-            apply(to: subview, root: root, region: region, entries: &entries)
+            apply(to: subview, root: root, region: region, depth: depth + 1, entries: &entries)
         }
     }
 }

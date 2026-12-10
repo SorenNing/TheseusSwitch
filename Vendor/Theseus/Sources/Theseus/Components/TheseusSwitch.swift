@@ -156,7 +156,7 @@ public class TheseusSwitch: UIControl {
     static let pressDelay: TimeInterval = 0.02
     static let minimumLensTime: TimeInterval = 0.18
     // Recovery is already after finger-up. Morph while moving, without a second hold.
-    private static let clockReplayMorphTime: TimeInterval = 0.10
+    private static let clockReplayMorphTime: TimeInterval = 0.15
     static let releaseLatency: TimeInterval = 0.042
     static let releaseLatency26: TimeInterval = 0.018
     /// How far the rim draws outside the frame the glass is built on, in points.
@@ -451,10 +451,10 @@ public class TheseusSwitch: UIControl {
                 if view is UITableViewCell || view is UICollectionViewCell {
                     return view
                 }
-                if localRow == nil && depth < 8 && !(view is UIWindow) && !(view.next is UIViewController) &&
+                if localRow == nil && depth < 10 && !(view is UIWindow) && !(view.next is UIViewController) &&
                     !view.isHidden && view.alpha > 0.01 {
                     let s = view.bounds.size
-                    if s.width >= 90 && s.height >= 36 && s.height <= 280 {
+                    if s.width >= 70 && s.height >= 30 && s.height <= 360 {
                         localRow = view
                     }
                 }
@@ -809,6 +809,19 @@ public class TheseusSwitch: UIControl {
                 revealGlass()
             } else {
                 glass.renderNow()
+                let retryGen = glassPresentationGeneration
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self, weak glass] in
+                    guard let self = self, let glass = glass,
+                          self.theseusView === glass,
+                          self.glassPresentationGeneration == retryGen,
+                          self.isLensVisible, !self.glassRevealed else { return }
+                    glass.layoutIfNeeded()
+                    if glass.isUsingFallbackRenderer {
+                        self.revealGlass()
+                    } else {
+                        glass.renderNow()
+                    }
+                }
             }
             glassTime = CACurrentMediaTime()
         }

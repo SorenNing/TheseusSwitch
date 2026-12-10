@@ -33,6 +33,8 @@ BOOL NGIsQQSwitchHost(void) {
 @property(nonatomic,strong) UIView<NGQQVisual> *visual;
 @property(nonatomic,strong) NGQQTouchObserver *observer;
 @property(nonatomic,strong) NSMutableArray<NGQQSavedLayer *> *layers;
+@property(nonatomic,strong) NSHashTable<UIView *> *unclippedAncestors;
+@property(nonatomic,weak) UIView *unclippedParent;
 @property(nonatomic,weak) UIView *parent;
 @property(nonatomic,weak) UIView *cell;
 @property(nonatomic,weak) UIView *list;
@@ -51,6 +53,8 @@ BOOL NGIsQQSwitchHost(void) {
 - (void)valueChanged:(UISwitch *)source;
 @end
 static char kNGQQBinding;
+static void NGQQRestoreUnclippedAncestors(NGQQBinding *binding);
+static void NGQQUnclipTightAncestors(UIView *parent, NGQQBinding *binding);
 static NSHashTable<UISwitch *> *NGQQSources(void) {
     static NSHashTable *sources; static dispatch_once_t once;
     dispatch_once(&once, ^{ sources = [NSHashTable weakObjectsHashTable]; });
@@ -69,11 +73,59 @@ static void NGQQIdentity(UISwitch *source, UIView **cellOut, UIView **listOut, N
     }
     if (cellOut) *cellOut = cell; if (listOut) *listOut = list; if (pathOut) *pathOut = path;
 }
-static BOOL NGQQVisible(UISwitch *source) {
-    if (!source.window || !source.enabled || !source.userInteractionEnabled) return NO;
+static BOOL NGQQVisualAlive(UISwitch *source) {
+    if (!source.window) return NO;
     for (UIView *view = source; view; view = view.superview)
         if (view.hidden || view.alpha <= 0.01) return NO;
     return YES;
+}
+static BOOL NGQQCanBeginInteraction(UISwitch *source) {
+    return source.enabled && source.userInteractionEnabled && NGQQVisualAlive(source);
+}
+static void NGQQRestoreUnclippedAncestors(NGQQBinding *binding) {
+    binding.unclippedParent = nil;
+    if (!binding.unclippedAncestors) return;
+    for (UIView *view in binding.unclippedAncestors.allObjects) {
+        view.clipsToBounds = YES;
+    }
+    [binding.unclippedAncestors removeAllObjects];
+}
+static void NGQQUnclipTightAncestors(UIView *parent, NGQQBinding *binding) {
+    if (!parent || !binding) return;
+    if (binding.unclippedParent == parent) {
+        for (UIView *view in binding.unclippedAncestors.allObjects) {
+            if (view.clipsToBounds) view.clipsToBounds = NO;
+        }
+        return;
+    }
+    binding.unclippedParent = parent;
+    if (!binding.unclippedAncestors) {
+        binding.unclippedAncestors = [NSHashTable weakObjectsHashTable];
+    }
+    NSHashTable<UIView *> *needed = [NSHashTable weakObjectsHashTable];
+    UIView *cursor = parent;
+    for (int depth = 0; cursor && depth < 3; depth++, cursor = cursor.superview) {
+        if ([cursor isKindOfClass:UIWindow.class] ||
+            [cursor isKindOfClass:UIScrollView.class] ||
+            [cursor.nextResponder isKindOfClass:UIViewController.class]) {
+            break;
+        }
+        BOOL tight = (cursor.bounds.size.width < 88.0 || cursor.bounds.size.height < 66.0);
+        BOOL plainRect = (cursor.layer.cornerRadius <= 0.5 && cursor.layer.mask == nil);
+        if (tight && plainRect && (cursor.clipsToBounds || [binding.unclippedAncestors containsObject:cursor])) {
+            [needed addObject:cursor];
+        }
+    }
+    for (UIView *oldView in binding.unclippedAncestors.allObjects) {
+        if (![needed containsObject:oldView]) {
+            oldView.clipsToBounds = YES;
+            [binding.unclippedAncestors removeObject:oldView];
+        }
+    }
+    for (UIView *view in needed.allObjects) {
+        if (view.clipsToBounds) view.clipsToBounds = NO;
+        [binding.unclippedAncestors addObject:view];
+    }
 }
 static void NGQQSuppressNative(NGQQBinding *binding) {
     UISwitch *source = binding.source;
@@ -104,13 +156,16 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
 - (BOOL)ownerIsCurrent {
     UISwitch *source = self.source;
     if (!source || objc_getAssociatedObject(source, &kNGQQBinding) != self ||
-        self.visual.superview != source || self.parent != source.superview || !NGQQVisible(source)) return NO;
+        self.visual.superview != source || self.parent != source.superview || !NGQQVisualAlive(source)) return NO;
     UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
     NGQQIdentity(source, &cell, &list, &path);
-    return cell == self.cell && list == self.list && (path == self.path || [path isEqual:self.path]);
+    if (cell != self.cell || list != self.list) return NO;
+    // Allow transient nil indexPath while QQ reloads the row mid-animation.
+    if (!path || !self.path) return YES;
+    return [path isEqual:self.path];
 }
 - (void)begin:(CGPoint)point {
-    if (![self ownerIsCurrent]) return;
+    if (!self.source || !NGQQCanBeginInteraction(self.source) || ![self ownerIsCurrent]) return;
     // The previous native lift may still be queued when the next touch arrives.
     // Finish it with the authoritative value before starting a new visual press.
     // Other switches own independent release springs; never cancel them here.
@@ -145,7 +200,12 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
     if (source != self.source || ![self ownerIsCurrent]) return;
     if (!self.touching && !self.ending) [self.visual setNativeValue:source.isOn];
 }
-- (void)dealloc { [_visual removeFromSuperview]; }
+- (void)dealloc {
+    for (UIView *view in _unclippedAncestors.allObjects) {
+        view.clipsToBounds = YES;
+    }
+    [_visual removeFromSuperview];
+}
 @end
 
 @implementation NGQQTouchObserver
@@ -175,6 +235,7 @@ void NGQQRemoveSwitch(UISwitch *source) {
     [source removeGestureRecognizer:binding.observer];
     [binding.visual removeFromSuperview];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
+    NGQQRestoreUnclippedAncestors(binding);
     for (NGQQSavedLayer *saved in binding.layers)
         if (saved.layer.mask == saved.mask) saved.layer.mask = saved.originalMask;
     if (!source.clipsToBounds) source.clipsToBounds = binding.clips;
@@ -221,16 +282,19 @@ void NGQQRefreshSwitch(UISwitch *source) {
         // too: both can remove/reframe glass and re-enter the host's layout hook.
         UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
         NGQQIdentity(source, &cell, &list, &path);
-        BOOL identityChanged = binding.parent != source.superview || binding.cell != cell || binding.list != list ||
-                              !(path == binding.path || [path isEqual:binding.path]);
+        BOOL pathChanged = (path != nil && binding.path != nil && ![path isEqual:binding.path]);
+        BOOL identityChanged = binding.parent != source.superview || binding.cell != cell || binding.list != list || pathChanged;
         if (identityChanged) {
             binding.generation++; binding.touching = NO; binding.ending = NO;
             [binding.visual cancelNativeVisual];
             binding.parent = source.superview; binding.cell = cell; binding.list = list; binding.path = path;
+        } else if (path && !binding.path) {
+            binding.path = path;
         }
         if (binding.visual.superview != source) [source addSubview:binding.visual];
         else if (source.subviews.lastObject != binding.visual) [source bringSubviewToFront:binding.visual];
         if (source.clipsToBounds) source.clipsToBounds = NO;
+        NGQQUnclipTightAncestors(source.superview, binding);
         if (!CGAffineTransformIsIdentity(binding.visual.transform)) binding.visual.transform = CGAffineTransformIdentity;
         CGRect targetBounds = CGRectMake(0,0,63,28);
         if (!CGRectEqualToRect(binding.visual.bounds, targetBounds)) binding.visual.bounds = targetBounds;
@@ -239,7 +303,7 @@ void NGQQRefreshSwitch(UISwitch *source) {
         BOOL targetHidden = source.hidden || CGRectIsEmpty(source.bounds);
         if (binding.visual.hidden != targetHidden) binding.visual.hidden = targetHidden;
         NGQQSuppressNative(binding);
-        if (!NGQQVisible(source)) {
+        if (!NGQQVisualAlive(source)) {
             binding.generation++; binding.touching = NO; binding.ending = NO;
             [binding.visual cancelNativeVisual];
         }
