@@ -75,5 +75,10 @@ final class NGQQTheseusSwitch: UIView {
     @objc(endNativeTouch:cancelled:) func endNativeTouch(_ value: Bool, cancelled: Bool) {
         toggle.qqEndNativeTouch(value: value, cancelled: cancelled)
     }
+    @objc(replayNativeTransition:) func replayNativeTransition(_ value: Bool) {
+        guard ownerIsCurrent?() == true else { return }
+        toggle.replayReloadTransition(to: value)
+    }
+    @objc func isGlassAnimating() -> Bool { toggle.isGlassAnimating }
     @objc func cancelNativeVisual() { toggle.qqCancelNativeVisual() }
 }

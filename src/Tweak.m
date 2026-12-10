@@ -169,7 +169,7 @@ static void NGAlarmPrepareForReuse(UITableViewCell *cell, SEL sel) {
 }
 static UITableViewCell *NGAlarmCellForRow(id controller, SEL sel, UITableView *table, NSIndexPath *path) {
     UITableViewCell *cell = gAlarmCellForRow(controller,sel,table,path);
-    NGClockResetAlarmCellForRow(cell);
+    NGClockResetAlarmCellForRow(cell, table, path);
     NGClockScheduleReplay(table);
     return cell;
 }

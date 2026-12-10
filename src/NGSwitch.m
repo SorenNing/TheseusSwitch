@@ -3,7 +3,7 @@
 #import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
 
-static char kNGBindingKey, kNGClockReplayKey;
+static char kNGBindingKey, kNGClockReplayKey, kNGGenericReplayKey;
 static NSHashTable<UISwitch *> *gNGBoundSwitches;
 static NSHashTable<UISwitch *> *NGBoundSwitches(void) {
     static dispatch_once_t once;
@@ -72,8 +72,60 @@ BOOL NGHasMetalLibrary(void) {
 @property(nonatomic) BOOL enabledKnown;
 @property(nonatomic) BOOL mirroredEnabled;
 @property(nonatomic) NSUInteger clockResetVersion;
+@property(nonatomic) BOOL clockPendingReuseCheck;
+@property(nonatomic) BOOL pendingClockReplay;
+@property(nonatomic) BOOL pendingClockReplayValue;
 - (void)commit:(BOOL)value;
 @end
+
+// Generic cross-reload replay ticket for UITableView / UICollectionView apps
+// that reload a cell immediately on switch valueChanged.
+@interface NGGenericReplayTicket : NSObject
+@property(nonatomic,copy) NSIndexPath *path;
+@property(nonatomic) BOOL value;
+@property(nonatomic) CFTimeInterval expires;
+@property(nonatomic,weak) NGSwitchBinding *lastBinding;
+@property(nonatomic) BOOL hasReplayed;
+@end
+@implementation NGGenericReplayTicket
+@end
+
+static void NGGenericListIdentity(UISwitch *source, UIView **listOut, NSIndexPath **pathOut) {
+    UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
+    for (UIView *view = source.superview; view; view = view.superview) {
+        if (!cell && ([view isKindOfClass:UITableViewCell.class] || [view isKindOfClass:UICollectionViewCell.class])) cell = view;
+        if ([view isKindOfClass:UITableView.class] && [cell isKindOfClass:UITableViewCell.class]) {
+            list = view; path = [(UITableView *)view indexPathForCell:(UITableViewCell *)cell]; break;
+        }
+        if ([view isKindOfClass:UICollectionView.class] && [cell isKindOfClass:UICollectionViewCell.class]) {
+            list = view; path = [(UICollectionView *)view indexPathForCell:(UICollectionViewCell *)cell]; break;
+        }
+    }
+    if (listOut) *listOut = list;
+    if (pathOut) *pathOut = path;
+}
+
+static void NGGenericTryReplay(UISwitch *source, NGSwitchBinding *binding) {
+    if (!source || !binding || NGIsClock() || NGIsQQSwitchHost()) return;
+    UIView *list = nil; NSIndexPath *path = nil;
+    NGGenericListIdentity(source, &list, &path);
+    if (!list || !path) return;
+    NGGenericReplayTicket *ticket = objc_getAssociatedObject(list, &kNGGenericReplayKey);
+    if (!ticket) return;
+    if (CACurrentMediaTime() > ticket.expires) {
+        objc_setAssociatedObject(list, &kNGGenericReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (![ticket.path isEqual:path]) return;
+    id<NGSwitchComponent> component = (id)binding.overlay;
+    if (!source.window || !binding.overlay.window || binding.overlay.hidden ||
+        !source.enabled || !source.userInteractionEnabled || source.isOn != ticket.value) return;
+    if (ticket.lastBinding == binding && [component isGlassAnimating]) return;
+    if (ticket.hasReplayed && ticket.lastBinding == binding) return;
+    ticket.lastBinding = binding;
+    ticket.hasReplayed = YES;
+    [component replayReloadTransition:ticket.value];
+}
 
 // A replay ticket belongs to a table + logical index path, never to a
 // reusable cell. The real native valueChanged is still delivered immediately.
@@ -144,7 +196,7 @@ void NGClockScheduleReplay(UITableView *table) {
         if (!binding || !source.window || !source.enabled || !source.userInteractionEnabled ||
             binding.overlay.hidden || !binding.overlay.window ||
             source.isOn != ticket.value || [component isOn] != ticket.value ||
-            [component clockTouchActive]) return;
+            [component clockTouchActive] || [component isGlassAnimating]) return;
         // If the original animation survived, do nothing. Replay only after
         // an actual reset, or after UIKit installs a different cell at this row.
         if (ticket.lastBinding == binding && ticket.lastResetVersion == binding.clockResetVersion) return;
@@ -253,6 +305,17 @@ static void NGUnclipTightAncestors(UIView *parent, NGSwitchBinding *binding) {
         NGClockTrace(source, self.overlay, @"actionReturned");
         NGClockScheduleReplay(replayTable);
     } else {
+        UIView *list = nil; NSIndexPath *path = nil;
+        NGGenericListIdentity(source, &list, &path);
+        if (list && path) {
+            NGGenericReplayTicket *ticket = [NGGenericReplayTicket new];
+            ticket.path = path;
+            ticket.value = value;
+            ticket.expires = CACurrentMediaTime() + 0.55;
+            ticket.lastBinding = self;
+            ticket.hasReplayed = NO;
+            objc_setAssociatedObject(list, &kNGGenericReplayKey, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         commitNativeValue();
     }
     // Reconcile any synchronous rejection or reconfiguration by the host.
@@ -402,7 +465,7 @@ static void NGScheduleRefresh(UISwitch *source) {
 }
 
 void NGSyncSwitchGeometry(UISwitch *source) {
-    if (NGIsQQSwitchHost()) { NGQQRefreshSwitch(source); return; }
+    if (NGIsQQSwitchHost()) { NGQQSyncSwitchGeometry(source); return; }
     // Clock already has transaction-specific layout and replay handling.
     // Leave that proven path unchanged in this targeted fix.
     if (!NSThread.isMainThread || NGIsClock() || !NGSwitchEnabled()) return;
@@ -476,6 +539,16 @@ void NGRefreshSwitch(UISwitch *source) {
     } @finally { binding.refreshing = NO; binding.modifyingNative = NO; }
     if (newlyBound || (NGIsClock() && parentChanged)) NGApplySwitchState(source, binding);
     else NGScheduleSwitchSync(source);
+    if (NGIsClock() && binding.pendingClockReplay) {
+        BOOL replayVal = binding.pendingClockReplayValue;
+        binding.pendingClockReplay = NO;
+        id<NGSwitchComponent> component = (id)binding.overlay;
+        if (source.isOn == replayVal && source.window && binding.overlay.window &&
+            !binding.overlay.hidden && ![component isGlassAnimating]) {
+            NGClockTrace(source, binding.overlay, @"syncReplayOnWindow");
+            [component replayClockTransition:replayVal];
+        }
+    }
 }
 
 // The deferred, non-Clock half of a refresh. Runs after the host's layout
@@ -534,6 +607,7 @@ static void NGPerformRefresh(UISwitch *source) {
         binding.refreshing = NO;
     }
     NGApplySwitchState(source, binding);
+    NGGenericTryReplay(source, binding);
 }
 
 BOOL NGHandleSwitchAlpha(UISwitch *source, CGFloat alpha) {
@@ -546,20 +620,51 @@ BOOL NGHandleSwitchAlpha(UISwitch *source, CGFloat alpha) {
     return YES;
 }
 
-void NGClockResetAlarmCellForRow(UIView *view) {
+void NGClockResetAlarmCellForRow(UIView *view, UITableView *table, NSIndexPath *path) {
     if (!NGIsClock() || !NSThread.isMainThread || !view) return;
     if ([view isKindOfClass:UISwitch.class]) {
         UISwitch *source = (UISwitch *)view;
         NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+        if (!binding && source.window) {
+            NGRefreshSwitch(source);
+            binding = objc_getAssociatedObject(source, &kNGBindingKey);
+        }
         if (binding) {
             id<NGSwitchComponent> component = (id)binding.overlay;
-            // Preserve live glass animation when Clock reloads the same cell in-place
-            // with the already-committed switch value.
-            if (source.isOn == [component isOn]) {
+            BOOL hadPendingReuse = binding.clockPendingReuseCheck;
+            binding.clockPendingReuseCheck = NO;
+            NGClockReplayTicket *ticket = table ? objc_getAssociatedObject(table, &kNGClockReplayKey) : nil;
+            BOOL ticketMatchesRow = (ticket && CACurrentMediaTime() <= ticket.expires &&
+                                     path && [ticket.path isEqual:path] && !table.editing &&
+                                     source.isOn == ticket.value);
+            if (ticketMatchesRow) {
+                if (ticket.lastBinding == binding && [component isGlassAnimating]) {
+                    NGClockTrace(source, binding.overlay, @"cellForRowKeepLive");
+                    return;
+                }
+                if (source.isOn != [component isOn]) {
+                    NGWithoutAnimation(^{ [component setOn:source.isOn animated:NO]; });
+                }
+                ticket.lastBinding = binding;
+                ticket.lastResetVersion = binding.clockResetVersion;
+                if (source.window && binding.overlay.window && !binding.overlay.hidden &&
+                    binding.overlay.bounds.size.width > 0) {
+                    binding.pendingClockReplay = NO;
+                    NGClockTrace(source, binding.overlay, @"cellForRowSyncReplay");
+                    [component replayClockTransition:ticket.value];
+                } else {
+                    binding.pendingClockReplay = YES;
+                    binding.pendingClockReplayValue = ticket.value;
+                    NGClockTrace(source, binding.overlay, @"cellForRowArmSyncReplay");
+                }
+                return;
+            }
+            if (!hadPendingReuse && source.isOn == [component isOn]) {
                 NGClockTrace(source, binding.overlay, @"cellForRowKeepLive");
                 return;
             }
             binding.clockResetVersion++;
+            binding.pendingClockReplay = NO;
             NGWithoutAnimation(^{
                 [component resetForClockReuse:source.isOn];
                 NGClockTrace(source, binding.overlay, @"cellForRowMismatchReset");
@@ -567,20 +672,33 @@ void NGClockResetAlarmCellForRow(UIView *view) {
         }
         return;
     }
-    for (UIView *child in [view.subviews copy]) NGClockResetAlarmCellForRow(child);
+    for (UIView *child in [view.subviews copy]) NGClockResetAlarmCellForRow(child, table, path);
 }
 
 // UITableView may reuse the very same UISwitch, superview and binding for
-// another alarm. Reset at cell lifecycle boundaries even if isOn is unchanged.
+// another alarm. Reset at cell lifecycle boundaries, but defer teardown when
+// this exact binding is mid-animation on the just-tapped row so in-place
+// reloads do not flash a solid white knob for one frame.
 void NGClockResetAlarmCell(UIView *view) {
     if (!NGIsClock() || !NSThread.isMainThread || !view) return;
     if ([view isKindOfClass:UISwitch.class]) {
         UISwitch *source = (UISwitch *)view;
         NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
         if (binding) {
+            id<NGSwitchComponent> component = (id)binding.overlay;
+            UITableView *table = NGClockTableForSource(source, NULL);
+            NGClockReplayTicket *ticket = table ? objc_getAssociatedObject(table, &kNGClockReplayKey) : nil;
+            if (ticket && CACurrentMediaTime() <= ticket.expires &&
+                ticket.lastBinding == binding && [component isGlassAnimating]) {
+                binding.clockPendingReuseCheck = YES;
+                NGClockTrace(source, binding.overlay, @"cellReuseDeferLive");
+                return;
+            }
             binding.clockResetVersion++;
+            binding.clockPendingReuseCheck = NO;
+            binding.pendingClockReplay = NO;
             NGWithoutAnimation(^{
-                [(id<NGSwitchComponent>)binding.overlay resetForClockReuse:source.isOn];
+                [component resetForClockReuse:source.isOn];
                 NGClockTrace(source, binding.overlay, @"cellReuseReset");
             });
         }

@@ -642,7 +642,7 @@ final class TheseusRenderer: NSObject {
             commandBuffer.present(drawable)
         }
         if compositeEncoded, let onPresent = onPresent {
-            commandBuffer.addScheduledHandler { buffer in
+            commandBuffer.addCompletedHandler { buffer in
                 guard buffer.status != .error else { return }
                 DispatchQueue.main.async(execute: onPresent)
             }

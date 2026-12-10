@@ -101,6 +101,9 @@ public class TheseusSwitch: UIControl {
     var qqCaptureBackdropProvider: (() -> UIColor)?
     var qqOwnerIsCurrent: (() -> Bool)?
     var clockTouchActive: Bool { isPressing }
+    var isGlassAnimating: Bool {
+        isPressing || isLensVisible || glassLink != nil || clockReplayInFlight || pendingFlight
+    }
     private let contentView = UIView()
     private let trackLayer = SimpleLayer()
     /// Its own layer over the off track, so both capsule edges anti-alias together as native's do.
@@ -542,25 +545,15 @@ public class TheseusSwitch: UIControl {
         let glass = TheseusView(configuration: config)
         glass.sourceView = sourceView
         if qqCaptureSourceProvider != nil {
-            // A transparent native track is not an opaque backdrop. Composite the
-            // row over its resolved ancestor colour only during synchronous readback.
-            // No UIView is hidden and no other row's opacity is changed.
-            let backing = SimpleLayer()
-            glass.captureWillBegin = { [weak self, weak glass] in
-                guard let self = self, self.qqOwnerIsCurrent?() == true,
-                      let source = glass?.sourceView else { return }
-                backing.frame = source.bounds
-                backing.backgroundColor = self.qqCaptureBackdropProvider?().cgColor
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                source.layer.insertSublayer(backing, at: 0)
-                CATransaction.commit()
-            }
-            glass.captureDidEnd = {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                backing.removeFromSuperlayer()
-                CATransaction.commit()
+            // Composite the captured row over its resolved opaque backing colour directly
+            // in the capture context without mutating the cell's sublayer tree each frame.
+            glass.captureBackingColorProvider = { [weak self, weak glass] in
+                guard let self = self else { return nil }
+                if let color = self.qqCaptureBackdropProvider?() {
+                    return color.cgColor
+                }
+                guard let source = glass?.sourceView else { return nil }
+                return self.resolvedIsolatedBackingColor(for: source)
             }
         } else if isolatesCaptureHierarchy || isolatesClockCapture {
             glass.captureBackingColorProvider = { [weak self, weak glass] in
@@ -1145,7 +1138,15 @@ public class TheseusSwitch: UIControl {
     func qqEndNativeTouch(value: Bool, cancelled: Bool) {
         guard qqCaptureSourceProvider != nil else { return }
         guard qqOwnerIsCurrent?() == true else { qqCancelNativeVisual(); return }
-        guard isPressing else { synchronizeNativeValue(value); return }
+        guard isPressing else {
+            if !cancelled && _isOn != value {
+                _isOn = value
+                replayReloadTransition(to: value)
+            } else {
+                synchronizeNativeValue(value)
+            }
+            return
+        }
         isPressing = false
         latchedDuringPress = false
         _isOn = value
@@ -1275,8 +1276,17 @@ public class TheseusSwitch: UIControl {
     /// the native switch, or emit another haptic. The ordinary reuse reset
     /// remains able to cancel this replay at any time.
     func replayClockTransition(to value: Bool) {
-        guard isolatesClockCapture, window != nil, isEnabled, !isPressing,
-              _isOn == value, !prefersReducedMotion, bounds.width > 0 else { return }
+        guard isolatesClockCapture else { return }
+        replayReloadTransition(to: value)
+    }
+
+    /// Visual-only recovery after a host table/collection reloads or swaps the
+    /// cell mid-toggle (Clock, QQ, or general apps). Never sends UIControl events.
+    func replayReloadTransition(to value: Bool) {
+        guard (isolatesClockCapture || isolatesCaptureHierarchy || qqCaptureSourceProvider != nil),
+              window != nil, isEnabled, !isPressing,
+              !prefersReducedMotion, bounds.width > 0 else { return }
+        if _isOn != value { _isOn = value }
         synchronizeNativeValue(value, force: true)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
