@@ -2,7 +2,7 @@
   "name": "27液态开关",
   "package": "com.ning.theseusswitch",
   "version": "1.6.1",
-  "author": "Ning & Vadim Drobinin",
+  "author": "Ning",
   "repository": "https://github.com/valzevul/Theseus",
   "deployment": "15.0",
   "frameworks": [

@@ -8,5 +8,5 @@ Conflicts: com.ning.glassswitchdock, com.ning.switch, com.ning.daynightswitch
 Section: Tweaks
 Icon: file:///usr/share/icons/com.ning.theseusswitch.png
 Maintainer: Ning
-Author: Ning & Vadim Drobinin
+Author: Ning
 Tag: purpose::extension
