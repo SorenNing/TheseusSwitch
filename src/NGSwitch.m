@@ -25,7 +25,7 @@ static Class NGAlarmCellClass(void) {
 }
 static Class NGSwitchComponentClass(void) {
     static Class cls;
-    if (!cls) cls = NSClassFromString(@"NGTheseusSwitch");
+    if (!cls) cls = NSClassFromString(@"TSTheseusSwitch");
     return cls;
 }
 #if NG_CLOCK_TRACE
@@ -57,7 +57,7 @@ BOOL NGHasMetalLibrary(void) {
     return NGBundleResources() != nil;
 }
 
-@interface NGSwitchBinding : NSObject
+@interface TSSwitchBinding : NSObject
 @property(nonatomic,weak) UISwitch *source;
 @property(nonatomic,strong) UIView *overlay;
 @property(nonatomic,strong) NSHashTable<UIView *> *unclippedAncestors;
@@ -80,14 +80,14 @@ BOOL NGHasMetalLibrary(void) {
 
 // Generic cross-reload replay ticket for UITableView / UICollectionView apps
 // that reload a cell immediately on switch valueChanged.
-@interface NGGenericReplayTicket : NSObject
+@interface TSGenericReplayTicket : NSObject
 @property(nonatomic,copy) NSIndexPath *path;
 @property(nonatomic) BOOL value;
 @property(nonatomic) CFTimeInterval expires;
-@property(nonatomic,weak) NGSwitchBinding *lastBinding;
+@property(nonatomic,weak) TSSwitchBinding *lastBinding;
 @property(nonatomic) BOOL hasReplayed;
 @end
-@implementation NGGenericReplayTicket
+@implementation TSGenericReplayTicket
 @end
 
 static void NGGenericListIdentity(UISwitch *source, UIView **listOut, NSIndexPath **pathOut) {
@@ -105,12 +105,12 @@ static void NGGenericListIdentity(UISwitch *source, UIView **listOut, NSIndexPat
     if (pathOut) *pathOut = path;
 }
 
-static void NGGenericTryReplay(UISwitch *source, NGSwitchBinding *binding) {
+static void NGGenericTryReplay(UISwitch *source, TSSwitchBinding *binding) {
     if (!source || !binding || NGIsClock() || NGIsQQSwitchHost()) return;
     UIView *list = nil; NSIndexPath *path = nil;
     NGGenericListIdentity(source, &list, &path);
     if (!list || !path) return;
-    NGGenericReplayTicket *ticket = objc_getAssociatedObject(list, &kNGGenericReplayKey);
+    TSGenericReplayTicket *ticket = objc_getAssociatedObject(list, &kNGGenericReplayKey);
     if (!ticket) return;
     if (CACurrentMediaTime() > ticket.expires) {
         objc_setAssociatedObject(list, &kNGGenericReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -129,17 +129,17 @@ static void NGGenericTryReplay(UISwitch *source, NGSwitchBinding *binding) {
 
 // A replay ticket belongs to a table + logical index path, never to a
 // reusable cell. The real native valueChanged is still delivered immediately.
-@interface NGClockReplayTicket : NSObject
+@interface TSClockReplayTicket : NSObject
 @property(nonatomic,copy) NSIndexPath *path;
 @property(nonatomic) BOOL value;
 @property(nonatomic) NSInteger rowCount;
 @property(nonatomic) NSInteger sectionCount;
 @property(nonatomic) CFTimeInterval expires;
-@property(nonatomic,weak) NGSwitchBinding *lastBinding;
+@property(nonatomic,weak) TSSwitchBinding *lastBinding;
 @property(nonatomic) NSUInteger lastResetVersion;
 @property(nonatomic) BOOL scheduled;
 @end
-@implementation NGClockReplayTicket
+@implementation TSClockReplayTicket
 @end
 
 static UITableView *NGClockTableForSource(UISwitch *source, UITableViewCell **outCell) {
@@ -154,10 +154,10 @@ static UITableView *NGClockTableForSource(UISwitch *source, UITableViewCell **ou
     return nil;
 }
 
-static NGSwitchBinding *NGClockFindBinding(UIView *view) {
+static TSSwitchBinding *NGClockFindBinding(UIView *view) {
     if ([view isKindOfClass:UISwitch.class]) return objc_getAssociatedObject(view, &kNGBindingKey);
     for (UIView *child in view.subviews) {
-        NGSwitchBinding *binding = NGClockFindBinding(child);
+        TSSwitchBinding *binding = NGClockFindBinding(child);
         if (binding) return binding;
     }
     return nil;
@@ -167,7 +167,7 @@ static NGSwitchBinding *NGClockFindBinding(UIView *view) {
 // installed its new index path until the current layout transaction finishes.
 void NGClockScheduleReplay(UITableView *table) {
     if (!NGIsClock() || !table || !NSThread.isMainThread) return;
-    NGClockReplayTicket *ticket = objc_getAssociatedObject(table, &kNGClockReplayKey);
+    TSClockReplayTicket *ticket = objc_getAssociatedObject(table, &kNGClockReplayKey);
     if (!ticket) return;
     if (CACurrentMediaTime() > ticket.expires) {
         objc_setAssociatedObject(table, &kNGClockReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -190,7 +190,7 @@ void NGClockScheduleReplay(UITableView *table) {
         if (!cell.window || !alarmCellClass || ![cell isKindOfClass:alarmCellClass] ||
             ![current.indexPathsForVisibleRows containsObject:ticket.path] ||
             ![[current indexPathForCell:cell] isEqual:ticket.path]) return;
-        NGSwitchBinding *binding = NGClockFindBinding(cell);
+        TSSwitchBinding *binding = NGClockFindBinding(cell);
         UISwitch *source = binding.source;
         id<NGSwitchComponent> component = (id)binding.overlay;
         if (!binding || !source.window || !source.enabled || !source.userInteractionEnabled ||
@@ -207,7 +207,7 @@ void NGClockScheduleReplay(UITableView *table) {
     });
 }
 
-static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
+static UITableView *NGClockBeginReplay(TSSwitchBinding *binding, BOOL value) {
     UITableViewCell *cell = nil;
     UITableView *table = NGClockTableForSource(binding.source, &cell);
     Class alarmCellClass = NGAlarmCellClass();
@@ -217,7 +217,7 @@ static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
     NSIndexPath *path = [table indexPathForCell:cell];
     if (!path || table.editing || !table.window || path.section >= table.numberOfSections ||
         ![table.indexPathsForVisibleRows containsObject:path]) return nil;
-    NGClockReplayTicket *ticket = [NGClockReplayTicket new];
+    TSClockReplayTicket *ticket = [TSClockReplayTicket new];
     ticket.path = path;
     ticket.value = value;
     ticket.sectionCount = table.numberOfSections;
@@ -229,7 +229,7 @@ static UITableView *NGClockBeginReplay(NGSwitchBinding *binding, BOOL value) {
     return table;
 }
 
-static void NGRestoreUnclippedAncestors(NGSwitchBinding *binding) {
+static void NGRestoreUnclippedAncestors(TSSwitchBinding *binding) {
     binding.unclippedParent = nil;
     if (!binding.unclippedAncestors) return;
     for (UIView *view in binding.unclippedAncestors.allObjects) {
@@ -238,7 +238,7 @@ static void NGRestoreUnclippedAncestors(NGSwitchBinding *binding) {
     [binding.unclippedAncestors removeAllObjects];
 }
 
-static void NGUnclipTightAncestors(UIView *parent, NGSwitchBinding *binding) {
+static void NGUnclipTightAncestors(UIView *parent, TSSwitchBinding *binding) {
     if (NGIsClock() || !parent || !binding) return;
     if (binding.unclippedParent == parent) {
         for (UIView *view in binding.unclippedAncestors.allObjects) {
@@ -276,7 +276,7 @@ static void NGUnclipTightAncestors(UIView *parent, NGSwitchBinding *binding) {
     }
 }
 
-@implementation NGSwitchBinding
+@implementation TSSwitchBinding
 - (void)dealloc {
     for (UIView *view in _unclippedAncestors.allObjects) {
         view.clipsToBounds = YES;
@@ -308,7 +308,7 @@ static void NGUnclipTightAncestors(UIView *parent, NGSwitchBinding *binding) {
         UIView *list = nil; NSIndexPath *path = nil;
         NGGenericListIdentity(source, &list, &path);
         if (list && path) {
-            NGGenericReplayTicket *ticket = [NGGenericReplayTicket new];
+            TSGenericReplayTicket *ticket = [TSGenericReplayTicket new];
             ticket.path = path;
             ticket.value = value;
             ticket.expires = CACurrentMediaTime() + 0.55;
@@ -324,7 +324,7 @@ static void NGUnclipTightAncestors(UIView *parent, NGSwitchBinding *binding) {
 }
 @end
 
-static void NGApplySwitchState(UISwitch *source, NGSwitchBinding *binding) {
+static void NGApplySwitchState(UISwitch *source, TSSwitchBinding *binding) {
     if (binding.forwarding) return;
     id<NGSwitchComponent> component = (id)binding.overlay;
     BOOL displayed = [(id)component isOn];
@@ -368,14 +368,14 @@ static void NGApplySwitchState(UISwitch *source, NGSwitchBinding *binding) {
 
 static void NGScheduleSwitchSyncAfter(UISwitch *source, NSTimeInterval delay) {
     if (!NSThread.isMainThread) return;
-    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
     if (!binding || binding.syncScheduled) return;
     binding.syncScheduled = YES;
     __weak UISwitch *weakSource = source;
-    __weak NGSwitchBinding *weakBinding = binding;
+    __weak TSSwitchBinding *weakBinding = binding;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UISwitch *current = weakSource;
-        NGSwitchBinding *expected = weakBinding;
+        TSSwitchBinding *expected = weakBinding;
         if (!current || !expected || objc_getAssociatedObject(current, &kNGBindingKey) != expected) return;
         expected.syncScheduled = NO;
         if (expected.forwarding) { NGScheduleSwitchSync(current); return; }
@@ -389,7 +389,7 @@ void NGScheduleSwitchSync(UISwitch *source) {
     if (NGIsClock()) {
         // Clock reconfigures visible cells during the same layout transaction.
         // The native value must be reflected before the cell becomes visible.
-        NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+        TSSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
         if (binding && !binding.forwarding) NGApplySwitchState(source, binding);
         return;
     }
@@ -398,14 +398,14 @@ void NGScheduleSwitchSync(UISwitch *source) {
 
 BOOL NGClockHasSwitchOverlay(UISwitch *source) {
     if (!NGIsClock()) return NO;
-    NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     return binding.overlay.superview != nil;
 }
 
 void NGRemoveSwitch(UISwitch *source) {
     if (NGIsQQSwitchHost()) { NGQQRemoveSwitch(source); return; }
     [NGBoundSwitches() removeObject:source];
-    NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     if (!binding) return;
     NGWithoutAnimation(^{
         NGRestoreUnclippedAncestors(binding);
@@ -425,7 +425,7 @@ void NGRemoveAllSwitches(void) {
 // UIKit can move a view without calling its layoutSubviews (for example,
 // center-only changes in a reusable list). Keep the sibling's model geometry
 // in sync without touching value, gesture, replay or renderer state.
-static void NGApplySwitchGeometry(UISwitch *source, NGSwitchBinding *binding, UIView *parent) {
+static void NGApplySwitchGeometry(UISwitch *source, TSSwitchBinding *binding, UIView *parent) {
     CGSize size = CGSizeMake(63,28);
     CGPoint center = [source convertPoint:CGPointMake(CGRectGetMidX(source.bounds),CGRectGetMidY(source.bounds)) toView:parent];
     // convertPoint already includes the affine translation. The sibling will
@@ -450,13 +450,13 @@ static void NGPerformRefresh(UISwitch *source);
 // inserting or re-framing a sibling there feeds the layout engine back into
 // itself. Coalesce to one refresh per runloop turn instead.
 static void NGScheduleRefresh(UISwitch *source) {
-    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
     if (!binding || binding.refreshScheduled) return;
     binding.refreshScheduled = YES;
     __weak UISwitch *weakSource = source;
-    __weak NGSwitchBinding *weakBinding = binding;
+    __weak TSSwitchBinding *weakBinding = binding;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NGSwitchBinding *expected = weakBinding;
+        TSSwitchBinding *expected = weakBinding;
         if (expected) expected.refreshScheduled = NO;
         UISwitch *current = weakSource;
         if (!current || !expected || objc_getAssociatedObject(current, &kNGBindingKey) != expected) return;
@@ -470,7 +470,7 @@ void NGSyncSwitchGeometry(UISwitch *source) {
     // Leave that proven path unchanged in this targeted fix.
     if (!NSThread.isMainThread || NGIsClock() || !NGSwitchEnabled()) return;
     if (!source.window) return;
-    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
     if (!binding) { NGRefreshSwitch(source); return; }
     UIView *parent = source.superview;
     if (parent && binding.overlay && binding.overlay.superview == parent && !binding.refreshing) {
@@ -485,7 +485,7 @@ void NGRefreshSwitch(UISwitch *source) {
     if (!NSThread.isMainThread || ![source isKindOfClass:UISwitch.class]) return;
     if (!NGSwitchEnabled()) { NGRemoveSwitch(source); return; }
     if (!source.superview || !source.window) { NGRemoveSwitch(source); return; }
-    NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     if (CGRectIsEmpty(source.bounds)) {
         if (binding && binding.overlay) {
             NGWithoutAnimation(^{ binding.overlay.hidden = YES; });
@@ -495,11 +495,11 @@ void NGRefreshSwitch(UISwitch *source) {
     BOOL newlyBound = !binding;
     if (!binding) {
         if (!NGHasMetalLibrary()) return; // Do not hide a working native control if resources are missing.
-        binding = [NGSwitchBinding new]; binding.source = source;
+        binding = [TSSwitchBinding new]; binding.source = source;
         binding.originalAlpha = source.alpha; binding.originalAccessibility = source.isAccessibilityElement;
         Class component = NGSwitchComponentClass(); if (!component) return;
         binding.overlay = [[component alloc] initWithFrame:CGRectMake(0,0,63,28)];
-        __weak NGSwitchBinding *weak = binding;
+        __weak TSSwitchBinding *weak = binding;
         [(id<NGSwitchComponent>)binding.overlay setOnChanged:^(BOOL value) { [weak commit:value]; }];
         binding.overlay.accessibilityIdentifier = @"NGSwitchOverlay";
         binding.overlay.clipsToBounds = NO;
@@ -555,7 +555,7 @@ void NGRefreshSwitch(UISwitch *source) {
 // transaction has finished, so touching overlay geometry cannot re-enter it.
 static void NGPerformRefresh(UISwitch *source) {
     if (!NSThread.isMainThread || !NGSwitchEnabled()) { NGRemoveSwitch(source); return; }
-    NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
     if (!binding || binding.refreshing) return;
     if (!source.superview || !source.window || !binding.overlay) { NGRemoveSwitch(source); return; }
     if (CGRectIsEmpty(source.bounds)) {
@@ -613,7 +613,7 @@ static void NGPerformRefresh(UISwitch *source) {
 BOOL NGHandleSwitchAlpha(UISwitch *source, CGFloat alpha) {
     if (NGIsQQSwitchHost()) return NO;
     if (!NGSwitchEnabled()) return NO;
-    NGSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
+    TSSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
     if (!binding || binding.modifyingNative) return NO;
     binding.originalAlpha = alpha;
     NGScheduleSwitchSync(source);
@@ -624,7 +624,7 @@ void NGClockResetAlarmCellForRow(UIView *view, UITableView *table, NSIndexPath *
     if (!NGIsClock() || !NSThread.isMainThread || !view) return;
     if ([view isKindOfClass:UISwitch.class]) {
         UISwitch *source = (UISwitch *)view;
-        NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+        TSSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
         if (!binding && source.window) {
             NGRefreshSwitch(source);
             binding = objc_getAssociatedObject(source, &kNGBindingKey);
@@ -633,7 +633,7 @@ void NGClockResetAlarmCellForRow(UIView *view, UITableView *table, NSIndexPath *
             id<NGSwitchComponent> component = (id)binding.overlay;
             BOOL hadPendingReuse = binding.clockPendingReuseCheck;
             binding.clockPendingReuseCheck = NO;
-            NGClockReplayTicket *ticket = table ? objc_getAssociatedObject(table, &kNGClockReplayKey) : nil;
+            TSClockReplayTicket *ticket = table ? objc_getAssociatedObject(table, &kNGClockReplayKey) : nil;
             BOOL ticketMatchesRow = (ticket && CACurrentMediaTime() <= ticket.expires &&
                                      path && [ticket.path isEqual:path] && !table.editing &&
                                      source.isOn == ticket.value);
@@ -683,11 +683,11 @@ void NGClockResetAlarmCell(UIView *view) {
     if (!NGIsClock() || !NSThread.isMainThread || !view) return;
     if ([view isKindOfClass:UISwitch.class]) {
         UISwitch *source = (UISwitch *)view;
-        NGSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
+        TSSwitchBinding *binding = objc_getAssociatedObject(source, &kNGBindingKey);
         if (binding) {
             id<NGSwitchComponent> component = (id)binding.overlay;
             UITableView *table = NGClockTableForSource(source, NULL);
-            NGClockReplayTicket *ticket = table ? objc_getAssociatedObject(table, &kNGClockReplayKey) : nil;
+            TSClockReplayTicket *ticket = table ? objc_getAssociatedObject(table, &kNGClockReplayKey) : nil;
             if (ticket && CACurrentMediaTime() <= ticket.expires &&
                 ticket.lastBinding == binding && [component isGlassAnimating]) {
                 binding.clockPendingReuseCheck = YES;

@@ -6,7 +6,7 @@ private let ngIsClockHost = Bundle.main.bundleIdentifier == "com.apple.mobiletim
 // The overlay itself never has an intentional animation. In Clock, prevent
 // implicit actions inherited from a host list transaction at this layer only.
 // Knob and glass layers retain their own explicit animations.
-private final class NGClockOverlayLayer: CALayer {
+private final class TSClockOverlayLayer: CALayer {
     override func action(forKey event: String) -> CAAction? {
         if ngIsClockHost {
             switch event {
@@ -21,9 +21,9 @@ private final class NGClockOverlayLayer: CALayer {
 
 // No geometry, material, animation, colour or physics override is applied to
 // this instance. Only the existing UISwitch's value and enabled state are bound.
-@objc(NGTheseusSwitch)
-final class NGTheseusSwitch: UIView {
-    override class var layerClass: AnyClass { NGClockOverlayLayer.self }
+@objc(TSTheseusSwitch)
+final class TSTheseusSwitch: UIView {
+    override class var layerClass: AnyClass { TSClockOverlayLayer.self }
     private let toggle = TheseusSwitch()
     @objc var onChanged: ((Bool) -> Void)?
     @objc var on: Bool {

@@ -7,7 +7,7 @@ BOOL NGIsQQSwitchHost(void) {
     return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.tencent.mqq"];
 }
 
-@protocol NGQQVisual <NSObject>
+@protocol TSQQVisual <NSObject>
 @property(nonatomic,copy) BOOL (^ownerIsCurrent)(void);
 - (void)setNativeValue:(BOOL)value;
 - (void)beginNativeTouch:(CGPoint)point;
@@ -18,34 +18,34 @@ BOOL NGIsQQSwitchHost(void) {
 - (void)cancelNativeVisual;
 @end
 
-@interface NGQQSavedLayer : NSObject
+@interface TSQQSavedLayer : NSObject
 @property(nonatomic,weak) CALayer *layer;
 @property(nonatomic,strong) CALayer *originalMask;
 @property(nonatomic,strong) CALayer *mask;
 @end
-@implementation NGQQSavedLayer @end
+@implementation TSQQSavedLayer @end
 
-@class NGQQBinding;
+@class TSQQBinding;
 // A passive observer never recognizes/prevents/cancels a native gesture.
-@interface NGQQTouchObserver : UIGestureRecognizer
-@property(nonatomic,weak) NGQQBinding *binding;
+@interface TSQQTouchObserver : UIGestureRecognizer
+@property(nonatomic,weak) TSQQBinding *binding;
 @end
 
-@interface NGQQReplayTicket : NSObject
+@interface TSQQReplayTicket : NSObject
 @property(nonatomic,copy) NSIndexPath *path;
 @property(nonatomic) BOOL value;
 @property(nonatomic) CFTimeInterval expires;
-@property(nonatomic,weak) NGQQBinding *lastBinding;
+@property(nonatomic,weak) TSQQBinding *lastBinding;
 @property(nonatomic) BOOL hasReplayed;
 @property(nonatomic) BOOL scheduled;
 @end
-@implementation NGQQReplayTicket @end
+@implementation TSQQReplayTicket @end
 
-@interface NGQQBinding : NSObject
+@interface TSQQBinding : NSObject
 @property(nonatomic,weak) UISwitch *source;
-@property(nonatomic,strong) UIView<NGQQVisual> *visual;
-@property(nonatomic,strong) NGQQTouchObserver *observer;
-@property(nonatomic,strong) NSMutableArray<NGQQSavedLayer *> *layers;
+@property(nonatomic,strong) UIView<TSQQVisual> *visual;
+@property(nonatomic,strong) TSQQTouchObserver *observer;
+@property(nonatomic,strong) NSMutableArray<TSQQSavedLayer *> *layers;
 @property(nonatomic,strong) NSHashTable<UIView *> *unclippedAncestors;
 @property(nonatomic,weak) UIView *unclippedParent;
 @property(nonatomic,weak) UIView *parent;
@@ -68,16 +68,16 @@ BOOL NGIsQQSwitchHost(void) {
 - (void)valueChanged:(UISwitch *)source;
 @end
 
-static char kNGQQBinding;
+static char kTSQQBinding;
 static char kNGQQReplayKey;
-static void NGQQRestoreUnclippedAncestors(NGQQBinding *binding);
-static void NGQQUnclipTightAncestors(UIView *parent, NGQQBinding *binding);
+static void NGQQRestoreUnclippedAncestors(TSQQBinding *binding);
+static void NGQQUnclipTightAncestors(UIView *parent, TSQQBinding *binding);
 static void NGQQIdentity(UISwitch *source, UIView **cellOut, UIView **listOut, NSIndexPath **pathOut);
-static BOOL NGQQVisualAlive(UISwitch *source);
+static BOOL TSQQVisualAlive(UISwitch *source);
 static BOOL NGQQCanBeginInteraction(UISwitch *source);
-static void NGQQArmReplay(NGQQBinding *binding, BOOL value);
+static void NGQQArmReplay(TSQQBinding *binding, BOOL value);
 static void NGQQScheduleListReplay(UIView *list);
-static BOOL NGQQTryReplayForBinding(NGQQBinding *binding, UIView *list, NSIndexPath *path);
+static BOOL NGQQTryReplayForBinding(TSQQBinding *binding, UIView *list, NSIndexPath *path);
 static UISwitch *NGQQFindSwitchInView(UIView *view);
 
 static NSHashTable<UISwitch *> *NGQQSources(void) {
@@ -100,7 +100,7 @@ static void NGQQIdentity(UISwitch *source, UIView **cellOut, UIView **listOut, N
     if (cellOut) *cellOut = cell; if (listOut) *listOut = list; if (pathOut) *pathOut = path;
 }
 
-static BOOL NGQQVisualAlive(UISwitch *source) {
+static BOOL TSQQVisualAlive(UISwitch *source) {
     if (!source.window) return NO;
     for (UIView *view = source; view; view = view.superview)
         if (view.hidden || view.alpha <= 0.01) return NO;
@@ -108,7 +108,7 @@ static BOOL NGQQVisualAlive(UISwitch *source) {
 }
 
 static BOOL NGQQCanBeginInteraction(UISwitch *source) {
-    return source.enabled && source.userInteractionEnabled && NGQQVisualAlive(source);
+    return source.enabled && source.userInteractionEnabled && TSQQVisualAlive(source);
 }
 
 static UISwitch *NGQQFindSwitchInView(UIView *view) {
@@ -121,14 +121,14 @@ static UISwitch *NGQQFindSwitchInView(UIView *view) {
     return nil;
 }
 
-static void NGQQArmReplay(NGQQBinding *binding, BOOL value) {
+static void NGQQArmReplay(TSQQBinding *binding, BOOL value) {
     if (!binding) return;
     UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
     if (binding.source) NGQQIdentity(binding.source, &cell, &list, &path);
     if (!list) list = binding.list;
     if (!path) path = binding.path;
     if (!list || !path) return;
-    NGQQReplayTicket *ticket = [NGQQReplayTicket new];
+    TSQQReplayTicket *ticket = [TSQQReplayTicket new];
     ticket.path = path;
     ticket.value = value;
     ticket.expires = CACurrentMediaTime() + 0.65;
@@ -137,9 +137,9 @@ static void NGQQArmReplay(NGQQBinding *binding, BOOL value) {
     objc_setAssociatedObject(list, &kNGQQReplayKey, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static BOOL NGQQTryReplayForBinding(NGQQBinding *binding, UIView *list, NSIndexPath *path) {
+static BOOL NGQQTryReplayForBinding(TSQQBinding *binding, UIView *list, NSIndexPath *path) {
     if (!binding || !list || !path) return NO;
-    NGQQReplayTicket *ticket = objc_getAssociatedObject(list, &kNGQQReplayKey);
+    TSQQReplayTicket *ticket = objc_getAssociatedObject(list, &kNGQQReplayKey);
     if (!ticket) return NO;
     if (CACurrentMediaTime() > ticket.expires) {
         objc_setAssociatedObject(list, &kNGQQReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -163,7 +163,7 @@ static BOOL NGQQTryReplayForBinding(NGQQBinding *binding, UIView *list, NSIndexP
 
 static void NGQQScheduleListReplay(UIView *list) {
     if (!list || !NSThread.isMainThread) return;
-    NGQQReplayTicket *ticket = objc_getAssociatedObject(list, &kNGQQReplayKey);
+    TSQQReplayTicket *ticket = objc_getAssociatedObject(list, &kNGQQReplayKey);
     if (!ticket) return;
     if (CACurrentMediaTime() > ticket.expires) {
         objc_setAssociatedObject(list, &kNGQQReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -194,17 +194,17 @@ static void NGQQScheduleListReplay(UIView *list) {
         if (!cell || !cell.window) return;
         UISwitch *sw = NGQQFindSwitchInView(cell);
         if (!sw || !sw.window) return;
-        NGQQBinding *binding = objc_getAssociatedObject(sw, &kNGQQBinding);
+        TSQQBinding *binding = objc_getAssociatedObject(sw, &kTSQQBinding);
         if (!binding) {
             NGQQRefreshSwitch(sw);
-            binding = objc_getAssociatedObject(sw, &kNGQQBinding);
+            binding = objc_getAssociatedObject(sw, &kTSQQBinding);
         }
         if (!binding) return;
         NGQQTryReplayForBinding(binding, currentList, ticket.path);
     });
 }
 
-static void NGQQRestoreUnclippedAncestors(NGQQBinding *binding) {
+static void NGQQRestoreUnclippedAncestors(TSQQBinding *binding) {
     binding.unclippedParent = nil;
     if (!binding.unclippedAncestors) return;
     for (UIView *view in binding.unclippedAncestors.allObjects) {
@@ -213,7 +213,7 @@ static void NGQQRestoreUnclippedAncestors(NGQQBinding *binding) {
     [binding.unclippedAncestors removeAllObjects];
 }
 
-static void NGQQUnclipTightAncestors(UIView *parent, NGQQBinding *binding) {
+static void NGQQUnclipTightAncestors(UIView *parent, TSQQBinding *binding) {
     if (!parent || !binding) return;
     if (binding.unclippedParent == parent) {
         for (UIView *view in binding.unclippedAncestors.allObjects) {
@@ -251,13 +251,15 @@ static void NGQQUnclipTightAncestors(UIView *parent, NGQQBinding *binding) {
     }
 }
 
-static void NGQQSuppressNative(NGQQBinding *binding) {
+static void NGQQSuppressNative(TSQQBinding *binding) {
     UISwitch *source = binding.source;
     CALayer *sourceLayer = source.layer;
     CALayer *visualLayer = binding.visual.layer;
-    NSMutableArray<NGQQSavedLayer *> *savedLayers = binding.layers;
+    if (visualLayer.mask != nil) visualLayer.mask = nil;
+    if (binding.visual.alpha != 1.0) binding.visual.alpha = 1.0;
+    NSMutableArray<TSQQSavedLayer *> *savedLayers = binding.layers;
     for (NSInteger idx = (NSInteger)savedLayers.count - 1; idx >= 0; idx--) {
-        NGQQSavedLayer *saved = savedLayers[(NSUInteger)idx];
+        TSQQSavedLayer *saved = savedLayers[(NSUInteger)idx];
         CALayer *layer = saved.layer;
         if (!layer || layer.superlayer != sourceLayer) {
             if (layer.mask == saved.mask) layer.mask = saved.originalMask;
@@ -267,21 +269,21 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
     NSArray<CALayer *> *sublayers = sourceLayer.sublayers;
     for (CALayer *layer in sublayers) {
         if (layer == visualLayer) continue;
-        NGQQSavedLayer *saved = nil;
-        for (NGQQSavedLayer *item in savedLayers) if (item.layer == layer) { saved = item; break; }
+        TSQQSavedLayer *saved = nil;
+        for (TSQQSavedLayer *item in savedLayers) if (item.layer == layer) { saved = item; break; }
         if (!saved) {
-            saved = [NGQQSavedLayer new]; saved.layer = layer; saved.mask = [CALayer layer];
+            saved = [TSQQSavedLayer new]; saved.layer = layer; saved.mask = [CALayer layer];
             [savedLayers addObject:saved];
         }
         if (layer.mask != saved.mask) { saved.originalMask = layer.mask; layer.mask = saved.mask; }
     }
 }
 
-@implementation NGQQBinding
+@implementation TSQQBinding
 - (BOOL)ownerIsCurrent {
     UISwitch *source = self.source;
-    if (!source || objc_getAssociatedObject(source, &kNGQQBinding) != self ||
-        self.visual.superview != source || !NGQQVisualAlive(source)) return NO;
+    if (!source || objc_getAssociatedObject(source, &kTSQQBinding) != self ||
+        self.visual.superview != source || !TSQQVisualAlive(source)) return NO;
     UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
     NGQQIdentity(source, &cell, &list, &path);
     if (cell != self.cell || list != self.list) return NO;
@@ -313,9 +315,9 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
     }
     NSUInteger generation = self.generation;
     // Native UISwitch and QQ callbacks finish first. Never invert/set/send a value.
-    __weak NGQQBinding *weak = self;
+    __weak TSQQBinding *weak = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NGQQBinding *binding = weak;
+        TSQQBinding *binding = weak;
         if (!binding || binding.generation != generation || !binding.ending) return;
         [binding completeEnding];
     });
@@ -361,7 +363,7 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
 }
 @end
 
-@implementation NGQQTouchObserver
+@implementation TSQQTouchObserver
 - (BOOL)canPreventGestureRecognizer:(__unused UIGestureRecognizer *)other { return NO; }
 - (BOOL)canBePreventedByGestureRecognizer:(__unused UIGestureRecognizer *)other { return NO; }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(__unused UIEvent *)event {
@@ -380,7 +382,7 @@ static void NGQQSuppressNative(NGQQBinding *binding) {
 @end
 
 void NGQQRemoveSwitch(UISwitch *source) {
-    NGQQBinding *binding = objc_getAssociatedObject(source, &kNGQQBinding);
+    TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (!binding || binding.refreshing) return;
     UIView *list = binding.list;
     binding.refreshing = YES; binding.generation++; binding.touching = NO; binding.ending = NO;
@@ -390,12 +392,12 @@ void NGQQRemoveSwitch(UISwitch *source) {
     [binding.visual removeFromSuperview];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     NGQQRestoreUnclippedAncestors(binding);
-    for (NGQQSavedLayer *saved in binding.layers)
+    for (TSQQSavedLayer *saved in binding.layers)
         if (saved.layer.mask == saved.mask) saved.layer.mask = saved.originalMask;
     if (!source.clipsToBounds) source.clipsToBounds = binding.clips;
     [CATransaction commit];
     [NGQQSources() removeObject:source];
-    objc_setAssociatedObject(source, &kNGQQBinding, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(source, &kTSQQBinding, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (list) NGQQScheduleListReplay(list);
 }
 
@@ -406,7 +408,7 @@ void NGQQRemoveAllSwitches(void) {
 void NGQQSyncSwitchGeometry(UISwitch *source) {
     if (!NGIsQQSwitchHost() || !NSThread.isMainThread) return;
     if (!NGSwitchEnabled()) { NGQQRemoveSwitch(source); return; }
-    NGQQBinding *binding = objc_getAssociatedObject(source, &kNGQQBinding);
+    TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (!binding || binding.refreshing || !source.window || binding.visual.superview != source) {
         NGQQRefreshSwitch(source);
         return;
@@ -414,12 +416,19 @@ void NGQQSyncSwitchGeometry(UISwitch *source) {
     CGRect targetBounds = CGRectMake(0, 0, 63, 28);
     CGPoint targetCenter = CGPointMake(CGRectGetMidX(source.bounds), CGRectGetMidY(source.bounds));
     BOOL targetHidden = source.hidden || CGRectIsEmpty(source.bounds);
-    BOOL dirty = !CGAffineTransformIsIdentity(binding.visual.transform) ||
+    BOOL needsFront = (source.subviews.lastObject != binding.visual);
+    BOOL dirty = needsFront ||
+                 binding.visual.layer.mask != nil ||
+                 binding.visual.alpha != 1.0 ||
+                 !CGAffineTransformIsIdentity(binding.visual.transform) ||
                  !CGRectEqualToRect(binding.visual.bounds, targetBounds) ||
                  !CGPointEqualToPoint(binding.visual.center, targetCenter) ||
                  binding.visual.hidden != targetHidden;
     if (!dirty) return;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
+    if (needsFront) [source bringSubviewToFront:binding.visual];
+    if (binding.visual.layer.mask != nil) binding.visual.layer.mask = nil;
+    if (binding.visual.alpha != 1.0) binding.visual.alpha = 1.0;
     if (!CGAffineTransformIsIdentity(binding.visual.transform)) binding.visual.transform = CGAffineTransformIdentity;
     if (!CGRectEqualToRect(binding.visual.bounds, targetBounds)) binding.visual.bounds = targetBounds;
     if (!CGPointEqualToPoint(binding.visual.center, targetCenter)) binding.visual.center = targetCenter;
@@ -432,26 +441,26 @@ void NGQQRefreshSwitch(UISwitch *source) {
     if (!NGSwitchEnabled() || !source.superview || !source.window || CGRectIsEmpty(source.bounds)) {
         NGQQRemoveSwitch(source); return;
     }
-    NGQQBinding *binding = objc_getAssociatedObject(source, &kNGQQBinding);
+    TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (binding.refreshing) return;
     if (!binding) {
         if (!NGHasMetalLibrary()) return;
         static Class qqSwitchClass;
-        if (!qqSwitchClass) qqSwitchClass = NSClassFromString(@"NGQQTheseusSwitch");
+        if (!qqSwitchClass) qqSwitchClass = NSClassFromString(@"TSQQTheseusSwitch");
         Class cls = qqSwitchClass; if (!cls) return;
-        binding = [NGQQBinding new]; binding.source = source;
+        binding = [TSQQBinding new]; binding.source = source;
         binding.clips = source.clipsToBounds; binding.layers = [NSMutableArray array];
         binding.visual = [[cls alloc] initWithFrame:CGRectMake(0,0,63,28)];
         if (!binding.visual) return;
         binding.visual.userInteractionEnabled = NO;
         binding.visual.accessibilityElementsHidden = YES;
-        __weak NGQQBinding *weak = binding;
+        __weak TSQQBinding *weak = binding;
         binding.visual.ownerIsCurrent = ^BOOL { return [weak ownerIsCurrent]; };
-        binding.observer = [[NGQQTouchObserver alloc] initWithTarget:nil action:NULL];
+        binding.observer = [[TSQQTouchObserver alloc] initWithTarget:nil action:NULL];
         binding.observer.binding = binding;
         binding.observer.cancelsTouchesInView = NO;
         binding.observer.delaysTouchesBegan = NO; binding.observer.delaysTouchesEnded = NO;
-        objc_setAssociatedObject(source, &kNGQQBinding, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(source, &kTSQQBinding, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [NGQQSources() addObject:source];
         [source addGestureRecognizer:binding.observer];
         [source addTarget:binding action:@selector(valueChanged:) forControlEvents:UIControlEventValueChanged];
@@ -483,9 +492,10 @@ void NGQQRefreshSwitch(UISwitch *source) {
         BOOL targetHidden = source.hidden || CGRectIsEmpty(source.bounds);
         if (binding.visual.hidden != targetHidden) binding.visual.hidden = targetHidden;
         NGQQSuppressNative(binding);
-        if (!NGQQVisualAlive(source)) {
+        if (!TSQQVisualAlive(source)) {
             binding.generation++; binding.touching = NO; binding.ending = NO;
             [binding.visual cancelNativeVisual];
+            [binding.visual setNativeValue:source.isOn];
         } else {
             BOOL replayed = NGQQTryReplayForBinding(binding, list, path);
             if (!replayed && !binding.touching && !binding.ending) {
@@ -507,7 +517,7 @@ void NGQQRefreshSwitch(UISwitch *source) {
 
 void NGQQSyncSwitch(UISwitch *source) {
     if (!NSThread.isMainThread) return;
-    NGQQBinding *binding = objc_getAssociatedObject(source, &kNGQQBinding);
+    TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (binding.refreshing) return;
     NGQQRefreshSwitch(source);
 }

@@ -1,10 +1,20 @@
 import UIKit
 import QuartzCore
 
+// Protect the QQ overlay layer from external sublayer-mask suppression when
+// another switch tweak (e.g. iOS2627Anims) is loaded in the same process.
+private final class TSQQOverlayLayer: CALayer {
+    override var mask: CALayer? {
+        get { super.mask }
+        set { if newValue == nil { super.mask = nil } }
+    }
+}
+
 // Instantiated only by NGQQRefreshSwitch in com.tencent.mqq. The real UISwitch
 // remains visible to hit-testing and accessibility and owns all value/actions.
-@objc(NGQQTheseusSwitch)
-final class NGQQTheseusSwitch: UIView {
+@objc(TSQQTheseusSwitch)
+final class TSQQTheseusSwitch: UIView {
+    override class var layerClass: AnyClass { TSQQOverlayLayer.self }
     private let toggle = TheseusSwitch()
     @objc var ownerIsCurrent: (() -> Bool)?
 

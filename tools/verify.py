@@ -207,7 +207,8 @@ def verify(path, arch, native=True):
             require(ROOT_HIDE in item['dependencies'] if arch == 'arm64e' else ROOT_HIDE not in item['dependencies'],
                     'RootHide runtime dependency mismatch '+name)
             if name == main:
-                require(b'NGTheseusSwitch\x00' in files[name], 'Theseus switch bridge missing')
+                require(b'TSTheseusSwitch\x00' in files[name], 'Theseus switch bridge missing')
+                require(b'TSQQTheseusSwitch\x00' in files[name], 'QQ Theseus switch bridge missing')
                 require(b'NGClearDockView\x00' not in files[name], 'Unexpected desktop integration')
                 require(item['install_name'] == '@rpath/TheseusSwitch.dylib', 'Wrong main install name')
                 require(any('libswiftCore.dylib' in p for p in item['dependencies']), 'Main must link actual Swift runtime')
