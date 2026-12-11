@@ -1,8 +1,8 @@
 {
   "Vendor/Theseus/Sources/Theseus/Components/TheseusSwitch.swift": {
     "upstream_sha256": "5349ffd26f8dd122e70d4158f5bd432d07190564a7c5998323d0db1217d48e65",
-    "patched_sha256": "18118934924d0d0a18ab1ff8cadefec095edf0a21b669e09d30938ec053e6580",
-    "reason": "Retain Clock/QQ contracts; replace QQ sublayer mutation hack with captureBackingColorProvider; add isGlassAnimating and generalized replayReloadTransition for Clock/QQ/general list reloads; warm-prefetch drawable. Shaders and motion constants unchanged."
+    "patched_sha256": "80a26ab5913acd5d5621ad8ca6905066d0b3e4ab61c73aba47b1744aa2e8f80c",
+    "reason": "Retain Clock/QQ contracts; backdrop-aware appearance refresh in didMoveToWindow/layoutSubviews; SwitchPressGestureDelegate blocking ancestor UITapGestureRecognizer double-toggle; universal interactionGeneration guard in finishPress/toggleFromUserInteraction; generalized replayReloadTransition. Shaders and motion constants unchanged."
   },
   "Vendor/Theseus/Sources/Theseus/Rendering/TheseusRenderer.swift": {
     "upstream_sha256": "cba7c8ff8ef15c2db1b2230980f0bd07a7e9eda45cf482765cd7eb23a7a505fa",

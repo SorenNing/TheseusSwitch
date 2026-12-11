@@ -180,8 +180,49 @@ public class TheseusSwitch: UIControl {
         !TheseusSettings.shared.areMorphAnimationsEnabled
     }
 
+    private var effectiveTraitCollection: UITraitCollection {
+        if let luma = resolvedOpaqueBackdropLuminance() {
+            return UITraitCollection(userInterfaceStyle: luma < 0.45 ? .dark : .light)
+        }
+        return traitCollection
+    }
+
     private var isDarkAppearance: Bool {
-        traitCollection.userInterfaceStyle == .dark
+        effectiveTraitCollection.userInterfaceStyle == .dark
+    }
+
+    private var lastAppearanceDark: Bool?
+
+    private func resolvedOpaqueBackdropLuminance() -> CGFloat? {
+        guard window != nil else { return nil }
+        if let color = qqCaptureBackdropProvider?() {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            if color.resolvedColor(with: traitCollection).getRed(&r, green: &g, blue: &b, alpha: &a), a >= 0.5 {
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b
+            }
+        }
+        guard isolatesCaptureHierarchy else { return nil }
+        var cursor = superview
+        var depth = 0
+        while let view = cursor, depth < 10 {
+            if let bg = view.backgroundColor {
+                let resolved = bg.resolvedColor(with: traitCollection)
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                if resolved.getRed(&r, green: &g, blue: &b, alpha: &a), a >= 0.85 {
+                    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+                }
+            }
+            if let layerBg = view.layer.backgroundColor, layerBg.alpha >= 0.85 {
+                let resolved = UIColor(cgColor: layerBg)
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                if resolved.getRed(&r, green: &g, blue: &b, alpha: &a), a >= 0.85 {
+                    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+                }
+            }
+            cursor = view.superview
+            depth += 1
+        }
+        return nil
     }
 
     private var usesIOS26Look: Bool {
@@ -191,7 +232,7 @@ public class TheseusSwitch: UIControl {
     private var nativeLens: NativeLens26? {
         guard usesIOS26Look else { return nil }
         let height = usesIOS26Glass ? Self.iOS26GlassSize.height : layout.glassSize.height
-        return .knob(height: height, tint: visuallyOn ? onTintColor : offTintColor, traits: traitCollection)
+        return .knob(height: height, tint: visuallyOn ? onTintColor : offTintColor, traits: effectiveTraitCollection)
     }
 
     private var usesIOS26Glass: Bool {
@@ -234,10 +275,13 @@ public class TheseusSwitch: UIControl {
         contentView.layer.addSublayer(thumbLayer)
     }
 
+    private let pressGestureDelegate = SwitchPressGestureDelegate()
+
     private func setupGestures() {
         let press = UILongPressGestureRecognizer(target: self, action: #selector(handlePress(_:)))
         press.minimumPressDuration = 0
         press.allowableMovement = .greatestFiniteMagnitude
+        press.delegate = pressGestureDelegate
         addGestureRecognizer(press)
     }
 
@@ -293,16 +337,27 @@ public class TheseusSwitch: UIControl {
     }
 
     private func resolvedCGColor(_ color: UIColor) -> CGColor {
-        color.resolvedColor(with: traitCollection).cgColor
+        color.resolvedColor(with: effectiveTraitCollection).cgColor
+    }
+
+    func refreshAppearanceColors(force: Bool = false) {
+        let dark = isDarkAppearance
+        let changed = force || lastAppearanceDark != dark
+        lastAppearanceDark = dark
+        guard changed else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackLayer.backgroundColor = resolvedCGColor(offTintColor)
+        fillLayer.backgroundColor = resolvedCGColor(onTintColor)
+        thumbLayer.backgroundColor = resolvedCGColor(thumbTintColor)
+        CATransaction.commit()
+        applyGlassMaterial()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
-        trackLayer.backgroundColor = resolvedCGColor(offTintColor)
-        fillLayer.backgroundColor = resolvedCGColor(onTintColor)
-        thumbLayer.backgroundColor = resolvedCGColor(thumbTintColor)
-        applyGlassMaterial()
+        let traitsChanged = traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection)
+        refreshAppearanceColors(force: traitsChanged)
     }
 
 
@@ -310,6 +365,9 @@ public class TheseusSwitch: UIControl {
         super.layoutSubviews()
 
         guard bounds.width > 0 && bounds.height > 0 else { return }
+        if window != nil {
+            refreshAppearanceColors()
+        }
 
         // A table refresh must not snap a knob which is currently being dragged.
         guard contentView.frame != bounds || trackLayer.frame != bounds || fillLayer.frame != bounds else { return }
@@ -1071,6 +1129,7 @@ public class TheseusSwitch: UIControl {
             updateThumbPosition(animated: false)
             updateTrackColor(animated: false)
         } else {
+            refreshAppearanceColors(force: true)
             MetalContext.prewarm()
         }
     }
@@ -1084,8 +1143,8 @@ public class TheseusSwitch: UIControl {
         let interactionGeneration = releaseGeneration
         onValueChanged?(newValue)
         sendActions(for: .valueChanged)
-        // A synchronous host callback can already have recycled this cell.
-        guard !isolatesClockCapture || interactionGeneration == releaseGeneration else { return }
+        // A synchronous host callback can already have recycled or reverted this switch.
+        guard interactionGeneration == releaseGeneration else { return }
 
         let finalThumbFrame = thumbFrame(x: newValue ? thumbOnX : thumbOffX)
         setThumbX(finalThumbFrame.origin.x, animated: !prefersReducedMotion)
@@ -1265,8 +1324,8 @@ public class TheseusSwitch: UIControl {
             onValueChanged?(newValue)
             sendActions(for: .valueChanged)
         }
-        // Never start a new release on a cell that was reset during commit.
-        guard !isolatesClockCapture || interactionGeneration == releaseGeneration else { return }
+        // Never start a new release if the host synchronously reset or reverted this switch during commit.
+        guard interactionGeneration == releaseGeneration else { return }
 
         animateRelease(to: newValue, cancelled: cancelled)
     }
@@ -1360,5 +1419,23 @@ public class TheseusSwitch: UIControl {
             guard let self = self, generation == self.releaseGeneration else { return }
             self.updateTrackColor(animated: true, duration: Self.trackColorDuration)
         }
+    }
+}
+
+private final class SwitchPressGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let ownView = gestureRecognizer.view,
+              let otherView = otherGestureRecognizer.view,
+              otherView !== ownView,
+              ownView.isDescendant(of: otherView) else {
+            return false
+        }
+        return otherGestureRecognizer is UITapGestureRecognizer
     }
 }

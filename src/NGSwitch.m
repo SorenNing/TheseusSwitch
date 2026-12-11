@@ -72,6 +72,7 @@ BOOL NGHasMetalLibrary(void) {
 @property(nonatomic) BOOL enabledKnown;
 @property(nonatomic) BOOL mirroredEnabled;
 @property(nonatomic) NSUInteger clockResetVersion;
+@property(nonatomic) NSUInteger genericResetVersion;
 @property(nonatomic) BOOL clockPendingReuseCheck;
 @property(nonatomic) BOOL pendingClockReplay;
 @property(nonatomic) BOOL pendingClockReplayValue;
@@ -85,6 +86,7 @@ BOOL NGHasMetalLibrary(void) {
 @property(nonatomic) BOOL value;
 @property(nonatomic) CFTimeInterval expires;
 @property(nonatomic,weak) TSSwitchBinding *lastBinding;
+@property(nonatomic) NSUInteger lastResetVersion;
 @property(nonatomic) BOOL hasReplayed;
 @end
 @implementation TSGenericReplayTicket
@@ -120,9 +122,15 @@ static void NGGenericTryReplay(UISwitch *source, TSSwitchBinding *binding) {
     id<NGSwitchComponent> component = (id)binding.overlay;
     if (!source.window || !binding.overlay.window || binding.overlay.hidden ||
         !source.enabled || !source.userInteractionEnabled || source.isOn != ticket.value) return;
-    if (ticket.lastBinding == binding && [component isGlassAnimating]) return;
-    if (ticket.hasReplayed && ticket.lastBinding == binding) return;
+    if (ticket.lastBinding == binding) {
+        if ([component isGlassAnimating]) return;
+        // Same untouched binding already played its natural press/release animation.
+        if (ticket.lastResetVersion == binding.genericResetVersion) return;
+    }
+    if (ticket.hasReplayed && ticket.lastBinding == binding &&
+        ticket.lastResetVersion == binding.genericResetVersion) return;
     ticket.lastBinding = binding;
+    ticket.lastResetVersion = binding.genericResetVersion;
     ticket.hasReplayed = YES;
     [component replayReloadTransition:ticket.value];
 }
@@ -252,7 +260,7 @@ static void NGUnclipTightAncestors(UIView *parent, TSSwitchBinding *binding) {
     }
     NSHashTable<UIView *> *needed = [NSHashTable weakObjectsHashTable];
     UIView *cursor = parent;
-    for (int depth = 0; cursor && depth < 3; depth++, cursor = cursor.superview) {
+    for (int depth = 0; cursor && depth < 5; depth++, cursor = cursor.superview) {
         if ([cursor isKindOfClass:UIWindow.class] ||
             [cursor isKindOfClass:UIScrollView.class] ||
             [cursor.nextResponder isKindOfClass:UIViewController.class]) {
@@ -292,7 +300,11 @@ static void NGUnclipTightAncestors(UIView *parent, TSSwitchBinding *binding) {
         self.forwarding = YES;
         @try { [source setOn:value animated:NO]; }
         @finally { self.forwarding = NO; }
-        [source sendActionsForControlEvents:UIControlEventValueChanged];
+        UIControlEvents events = UIControlEventValueChanged;
+        if ((source.allControlEvents & UIControlEventPrimaryActionTriggered) != 0) {
+            events |= UIControlEventPrimaryActionTriggered;
+        }
+        [source sendActionsForControlEvents:events];
     };
     if (NGIsClock()) {
         UITableView *replayTable = NGClockBeginReplay(self, value);
@@ -313,6 +325,7 @@ static void NGUnclipTightAncestors(UIView *parent, TSSwitchBinding *binding) {
             ticket.value = value;
             ticket.expires = CACurrentMediaTime() + 0.55;
             ticket.lastBinding = self;
+            ticket.lastResetVersion = self.genericResetVersion;
             ticket.hasReplayed = NO;
             objc_setAssociatedObject(list, &kNGGenericReplayKey, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -345,6 +358,8 @@ static void NGApplySwitchState(UISwitch *source, TSSwitchBinding *binding) {
             if (NGIsClock()) {
                 binding.clockResetVersion++;
                 NGClockScheduleReplay(NGClockTableForSource(source, NULL));
+            } else {
+                binding.genericResetVersion++;
             }
         }
         if (enabledDirty) {

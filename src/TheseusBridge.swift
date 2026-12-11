@@ -55,6 +55,7 @@ final class TSTheseusSwitch: UIView {
     @objc(setOn:animated:) func setOn(_ value: Bool, animated: Bool) {
         if animated { toggle.setOn(value, animated: true) }
         else { toggle.synchronizeNativeValue(value) }
+        toggle.refreshAppearanceColors()
     }
     @objc(resetForClockReuse:) func resetForClockReuse(_ value: Bool) {
         toggle.synchronizeNativeValue(value, force: true)

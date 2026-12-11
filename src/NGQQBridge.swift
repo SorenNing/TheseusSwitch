@@ -61,11 +61,20 @@ final class TSQQTheseusSwitch: UIView {
     }
 
     private func captureBackdrop() -> UIColor {
-        let traits = captureRow()?.traitCollection ?? traitCollection
-        var ancestor = captureRow()
+        let row = captureRow()
+        let traits = row?.traitCollection ?? traitCollection
+        var ancestor = row
         while let view = ancestor {
-            if let color = view.backgroundColor?.resolvedColor(with: traits), color.cgColor.alpha >= 0.99 {
+            if let color = view.backgroundColor?.resolvedColor(with: traits), color.cgColor.alpha >= 0.95 {
                 return color.withAlphaComponent(1)
+            }
+            if let layerBg = view.layer.backgroundColor, layerBg.alpha >= 0.95 {
+                return UIColor(cgColor: layerBg).withAlphaComponent(1)
+            }
+            if let cell = view as? UITableViewCell,
+               let bgColor = cell.backgroundView?.backgroundColor?.resolvedColor(with: traits),
+               bgColor.cgColor.alpha >= 0.95 {
+                return bgColor.withAlphaComponent(1)
             }
             ancestor = view.superview
         }
@@ -74,6 +83,10 @@ final class TSQQTheseusSwitch: UIView {
 
     @objc(setNativeValue:) func setNativeValue(_ value: Bool) {
         toggle.synchronizeNativeValue(value)
+        toggle.refreshAppearanceColors()
+    }
+    @objc func refreshAppearance() {
+        toggle.refreshAppearanceColors()
     }
     @objc(beginNativeTouch:) func beginNativeTouch(_ point: CGPoint) {
         guard ownerIsCurrent?() == true else { return }
