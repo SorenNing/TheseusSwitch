@@ -37,6 +37,7 @@ FOUNDATION_EXPORT void NGQQRemoveAllSwitches(void);
 @property(nonatomic,getter=isOn) BOOL on;
 - (BOOL)clockTouchActive;
 - (BOOL)isGlassAnimating;
+- (BOOL)didCompleteGlassTransition;
 - (void)resetForClockReuse:(BOOL)value;
 - (void)replayClockTransition:(BOOL)value;
 - (void)replayReloadTransition:(BOOL)value;

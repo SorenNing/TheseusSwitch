@@ -124,8 +124,9 @@ static void NGGenericTryReplay(UISwitch *source, TSSwitchBinding *binding) {
         !source.enabled || !source.userInteractionEnabled || source.isOn != ticket.value) return;
     if (ticket.lastBinding == binding) {
         if ([component isGlassAnimating]) return;
-        // Same untouched binding already played its natural press/release animation.
-        if (ticket.lastResetVersion == binding.genericResetVersion) return;
+        // Natural or replayed glass already landed cleanly on this binding.
+        if ([component didCompleteGlassTransition] && [component isOn] == ticket.value) return;
+        if (ticket.hasReplayed && ticket.lastResetVersion == binding.genericResetVersion) return;
     }
     if (ticket.hasReplayed && ticket.lastBinding == binding &&
         ticket.lastResetVersion == binding.genericResetVersion) return;

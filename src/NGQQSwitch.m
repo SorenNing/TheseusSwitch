@@ -16,6 +16,8 @@ BOOL NGIsQQSwitchHost(void) {
 - (void)endNativeTouch:(BOOL)value cancelled:(BOOL)cancelled;
 - (void)replayNativeTransition:(BOOL)value;
 - (BOOL)isGlassAnimating;
+- (BOOL)didCompleteGlassTransition;
+- (BOOL)currentNativeValue;
 - (void)cancelNativeVisual;
 @end
 
@@ -202,8 +204,15 @@ static BOOL NGQQTryReplayForBinding(TSQQBinding *binding, UIView *list, NSIndexP
     }
     if (ticket.lastBinding == binding) {
         if ([binding.visual isGlassAnimating]) return YES;
-        // Same binding was never reset/torn down: its natural animation already ran.
-        if (ticket.lastResetVersion == binding.resetVersion) return NO;
+        // Natural or replayed glass already landed cleanly on this binding.
+        if ([binding.visual didCompleteGlassTransition] &&
+            [binding.visual currentNativeValue] == ticket.value) {
+            return NO;
+        }
+        // Avoid re-triggering if this same untouched binding already ran a replay.
+        if (ticket.hasReplayed && ticket.lastResetVersion == binding.resetVersion) {
+            return NO;
+        }
     }
     if (ticket.hasReplayed && ticket.lastBinding == binding &&
         ticket.lastResetVersion == binding.resetVersion) {
@@ -248,8 +257,9 @@ static void NGQQRunScheduledListReplay(UIView *list, TSQQReplayTicket *ticket, N
             if (binding) {
                 handled = NGQQTryReplayForBinding(binding, list, ticket.path);
                 if (!handled && ticket.lastBinding == binding &&
-                    ticket.lastResetVersion == binding.resetVersion &&
-                    ticket.hasTargetValue && sw.isOn == ticket.value) {
+                    ticket.hasTargetValue && sw.isOn == ticket.value &&
+                    ([binding.visual didCompleteGlassTransition] ||
+                     (ticket.hasReplayed && ticket.lastResetVersion == binding.resetVersion))) {
                     handled = YES;
                 }
             }
@@ -388,11 +398,10 @@ static void NGQQSuppressNative(TSQQBinding *binding) {
     if (!self.touching) return;
     self.lastInteractionTime = CACurrentMediaTime();
     self.touching = NO; self.ending = YES; self.endingCancelled = cancelled;
-    if (!cancelled) {
-        // Arm BEFORE native UISwitch fires QQ's synchronous valueChanged/reloadData,
-        // which may detach this cell before our own target or completeEnding runs.
-        NGQQArmPendingReplay(self, self.preTouchValue);
-    }
+    // Always arm BEFORE native UISwitch fires QQ's synchronous valueChanged/reloadData,
+    // even when touchesCancelled: fires because UISwitch's internal tap gesture claimed
+    // the touch. Genuine cancellations keep source.isOn == fromValue and never replay.
+    NGQQArmPendingReplay(self, self.preTouchValue);
     NSUInteger generation = self.generation;
     // Native UISwitch and QQ callbacks finish first. Never invert/set/send a value.
     __weak TSQQBinding *weak = self;
@@ -406,17 +415,23 @@ static void NGQQSuppressNative(TSQQBinding *binding) {
     if (!self.ending) return;
     self.ending = NO;
     BOOL currentVal = self.source ? self.source.isOn : self.preTouchValue;
-    if (!self.endingCancelled && currentVal != self.preTouchValue) {
+    BOOL flipped = (self.source != nil && currentVal != self.preTouchValue);
+    // If native UISwitch actually flipped its value, touchesCancelled: was only
+    // UIKit handoff to UISwitch's internal recognizer, never a real cancellation.
+    BOOL effectiveCancelled = self.endingCancelled && !flipped;
+    if (!effectiveCancelled && flipped) {
         NGQQArmReplay(self, currentVal);
     }
     if (![self ownerIsCurrent]) {
         self.resetVersion++;
         [self.visual cancelNativeVisual];
-        NGQQScheduleListReplay(self.list);
+        if (!effectiveCancelled) {
+            NGQQScheduleListReplay(self.list);
+        }
         return;
     }
-    [self.visual endNativeTouch:currentVal cancelled:self.endingCancelled];
-    if (!self.endingCancelled && currentVal != self.preTouchValue) {
+    [self.visual endNativeTouch:currentVal cancelled:effectiveCancelled];
+    if (!effectiveCancelled && flipped) {
         NGQQScheduleListReplay(self.list);
     }
 }
@@ -427,7 +442,9 @@ static void NGQQSuppressNative(TSQQBinding *binding) {
     if (self.touching || self.ending || (now - self.lastInteractionTime) < 0.65) {
         NGQQArmReplay(self, val);
         if (!self.touching && !self.ending) {
-            if (![self.visual isGlassAnimating]) {
+            BOOL alreadyDone = ([self.visual didCompleteGlassTransition] &&
+                                [self.visual currentNativeValue] == val);
+            if (![self.visual isGlassAnimating] && !alreadyDone) {
                 [self.visual replayNativeTransition:val];
             }
             NGQQScheduleListReplay(self.list);
@@ -466,7 +483,7 @@ void NGQQRemoveSwitch(UISwitch *source) {
     TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (!binding || binding.refreshing) return;
     UIView *list = binding.list;
-    if ((binding.touching || binding.ending) && !binding.endingCancelled) {
+    if (binding.touching || binding.ending) {
         NGQQArmPendingReplay(binding, binding.preTouchValue);
     }
     binding.refreshing = YES; binding.generation++; binding.touching = NO; binding.ending = NO;
@@ -584,9 +601,16 @@ void NGQQRefreshSwitch(UISwitch *source) {
         } else {
             BOOL replayed = NGQQTryReplayForBinding(binding, list, path);
             if (!replayed && !binding.touching && !binding.ending) {
-                if ((CACurrentMediaTime() - binding.lastInteractionTime) < 0.65 &&
+                BOOL sameTargetAnimating = ([binding.visual isGlassAnimating] &&
+                                            [binding.visual currentNativeValue] == source.isOn);
+                BOOL alreadyCompleted = ([binding.visual didCompleteGlassTransition] &&
+                                         [binding.visual currentNativeValue] == source.isOn);
+                if (sameTargetAnimating) {
+                    // Never disturb an in-flight glass animation heading to the same value.
+                } else if ((CACurrentMediaTime() - binding.lastInteractionTime) < 0.65 &&
                     source.isOn != binding.preTouchValue &&
-                    ![binding.visual isGlassAnimating]) {
+                    ![binding.visual isGlassAnimating] &&
+                    !alreadyCompleted) {
                     binding.preTouchValue = source.isOn;
                     NGQQArmReplay(binding, source.isOn);
                     [binding.visual replayNativeTransition:source.isOn];

@@ -103,5 +103,7 @@ final class TSQQTheseusSwitch: UIView {
         toggle.replayReloadTransition(to: value)
     }
     @objc func isGlassAnimating() -> Bool { toggle.isGlassAnimating }
+    @objc func didCompleteGlassTransition() -> Bool { toggle.didCompleteGlassTransition }
+    @objc func currentNativeValue() -> Bool { toggle.isOn }
     @objc func cancelNativeVisual() { toggle.qqCancelNativeVisual() }
 }

@@ -68,6 +68,7 @@ final class TSTheseusSwitch: UIView {
     }
     @objc func clockTouchActive() -> Bool { toggle.clockTouchActive }
     @objc func isGlassAnimating() -> Bool { toggle.isGlassAnimating }
+    @objc func didCompleteGlassTransition() -> Bool { toggle.didCompleteGlassTransition }
     @objc(setControlEnabled:) func setControlEnabled(_ enabled: Bool) {
         if toggle.isEnabled != enabled { toggle.isEnabled = enabled }
     }

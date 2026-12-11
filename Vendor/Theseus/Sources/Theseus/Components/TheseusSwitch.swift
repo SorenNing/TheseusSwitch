@@ -104,6 +104,8 @@ public class TheseusSwitch: UIControl {
     var isGlassAnimating: Bool {
         isPressing || isLensVisible || glassLink != nil || clockReplayInFlight || pendingFlight
     }
+    private(set) var didCompleteGlassTransition = false
+    private var qqOwnerMissingFrames = 0
     private let contentView = UIView()
     private let trackLayer = SimpleLayer()
     /// Its own layer over the off track, so both capsule edges anti-alias together as native's do.
@@ -405,6 +407,8 @@ public class TheseusSwitch: UIControl {
     /// Reuse is an identity boundary even when both alarms have equal values.
     func synchronizeNativeValue(_ on: Bool, force: Bool = false) {
         guard force || _isOn != on else { return }
+        didCompleteGlassTransition = false
+        qqOwnerMissingFrames = 0
         releaseGeneration += 1
         isPressing = false
         latchedDuringPress = false
@@ -912,9 +916,17 @@ public class TheseusSwitch: UIControl {
     }
 
     private func stepGlass(by interval: TimeInterval) {
-        if let owner = qqOwnerIsCurrent, !owner() {
-            qqCancelNativeVisual()
-            return
+        if let owner = qqOwnerIsCurrent {
+            if owner() {
+                qqOwnerMissingFrames = 0
+            } else {
+                qqOwnerMissingFrames += 1
+                if qqOwnerMissingFrames >= 3 || window == nil {
+                    qqOwnerMissingFrames = 0
+                    qqCancelNativeVisual()
+                }
+                return
+            }
         }
         let now = CACurrentMediaTime()
         if let begins = pressBeginsAt, now >= begins {
@@ -1012,6 +1024,8 @@ public class TheseusSwitch: UIControl {
     }
 
     private func landGlass() {
+        didCompleteGlassTransition = true
+        qqOwnerMissingFrames = 0
         if clockReplayInFlight {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -1121,6 +1135,8 @@ public class TheseusSwitch: UIControl {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            didCompleteGlassTransition = false
+            qqOwnerMissingFrames = 0
             teardownGlass()
             isPressing = false
             latchedDuringPress = false
@@ -1161,6 +1177,8 @@ public class TheseusSwitch: UIControl {
     // committed value, call onValueChanged, or send UIControl actions.
     func qqBeginNativeTouch(at location: CGPoint) {
         guard qqCaptureSourceProvider != nil, qqOwnerIsCurrent?() == true else { return }
+        didCompleteGlassTransition = false
+        qqOwnerMissingFrames = 0
         // QQ may start the next native tap while this owner is still releasing.
         // Retarget the existing lens/motion, not the committed-value endpoint:
         // pressBegan's reuse reset tears down Metal and flashes the white thumb.
@@ -1247,6 +1265,8 @@ public class TheseusSwitch: UIControl {
 
     private func pressBegan(at location: CGPoint) {
         guard isEnabled else { return }
+        didCompleteGlassTransition = false
+        qqOwnerMissingFrames = 0
         traceClockInteraction("pressBegan")
         // A reused cell can be in a different host while staying in the same window.
         if let glass = theseusView,
@@ -1381,6 +1401,7 @@ public class TheseusSwitch: UIControl {
         let finalThumbFrame = thumbFrame(x: newValue ? thumbOnX : thumbOffX)
 
         if cancelled || prefersReducedMotion || theseusView == nil {
+            didCompleteGlassTransition = false
             stopGlassLink()
             glassMorph.settle()
             glassRevealTime = nil
