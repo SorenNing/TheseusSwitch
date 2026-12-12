@@ -18,6 +18,7 @@ FOUNDATION_EXPORT void NGRefreshAllSwitches(void);
 FOUNDATION_EXPORT void NGSyncSwitchGeometry(UISwitch *source);
 FOUNDATION_EXPORT void NGRemoveSwitch(UISwitch *source);
 FOUNDATION_EXPORT void NGScheduleSwitchSync(UISwitch *source);
+FOUNDATION_EXPORT void NGScheduleSwitchSyncAnimated(UISwitch *source, BOOL animated);
 FOUNDATION_EXPORT void NGClockResetAlarmCell(UIView *view);
 FOUNDATION_EXPORT void NGClockResetAlarmCellForRow(UIView *view, UITableView * _Nullable table, NSIndexPath * _Nullable path);
 FOUNDATION_EXPORT void NGClockScheduleReplay(UITableView * _Nullable table);
@@ -29,6 +30,7 @@ FOUNDATION_EXPORT BOOL NGIsQQSwitchHost(void);
 FOUNDATION_EXPORT void NGQQRefreshSwitch(UISwitch *source);
 FOUNDATION_EXPORT void NGQQSyncSwitchGeometry(UISwitch *source);
 FOUNDATION_EXPORT void NGQQSyncSwitch(UISwitch *source);
+FOUNDATION_EXPORT void NGQQSyncSwitchAnimated(UISwitch *source, BOOL animated);
 FOUNDATION_EXPORT void NGQQRemoveSwitch(UISwitch *source);
 FOUNDATION_EXPORT void NGQQRemoveAllSwitches(void);
 

@@ -100,12 +100,14 @@ public class TheseusSwitch: UIControl {
     var qqCaptureSourceProvider: (() -> UIView?)?
     var qqCaptureBackdropProvider: (() -> UIColor)?
     var qqOwnerIsCurrent: (() -> Bool)?
+    var qqOnVisualInterrupted: (() -> Void)?
     var clockTouchActive: Bool { isPressing }
     var isGlassAnimating: Bool {
         isPressing || isLensVisible || glassLink != nil || clockReplayInFlight || pendingFlight
     }
     private(set) var didCompleteGlassTransition = false
     private var qqOwnerMissingFrames = 0
+    private var qqDetachGeneration = 0
     private let contentView = UIView()
     private let trackLayer = SimpleLayer()
     /// Its own layer over the off track, so both capsule edges anti-alias together as native's do.
@@ -924,6 +926,7 @@ public class TheseusSwitch: UIControl {
                 if qqOwnerMissingFrames >= 3 || window == nil {
                     qqOwnerMissingFrames = 0
                     qqCancelNativeVisual()
+                    qqOnVisualInterrupted?()
                 }
                 return
             }
@@ -1135,6 +1138,24 @@ public class TheseusSwitch: UIControl {
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            if qqCaptureSourceProvider != nil && isGlassAnimating {
+                qqDetachGeneration += 1
+                let gen = qqDetachGeneration
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.qqDetachGeneration == gen, self.window == nil else { return }
+                    self.didCompleteGlassTransition = false
+                    self.qqOwnerMissingFrames = 0
+                    self.teardownGlass()
+                    self.isPressing = false
+                    self.latchedDuringPress = false
+                    self.releaseGeneration += 1
+                    self.visuallyOn = self._isOn
+                    self.updateThumbPosition(animated: false)
+                    self.updateTrackColor(animated: false)
+                    self.qqOnVisualInterrupted?()
+                }
+                return
+            }
             didCompleteGlassTransition = false
             qqOwnerMissingFrames = 0
             teardownGlass()
@@ -1145,6 +1166,12 @@ public class TheseusSwitch: UIControl {
             updateThumbPosition(animated: false)
             updateTrackColor(animated: false)
         } else {
+            qqDetachGeneration += 1
+            if qqCaptureSourceProvider != nil, isLensVisible, let glass = theseusView,
+               let sourceView = theseusSourceView, sourceView.bounds.width > 0 {
+                glass.sourceView = sourceView
+                glass.invalidateBackground()
+            }
             refreshAppearanceColors(force: true)
             MetalContext.prewarm()
         }

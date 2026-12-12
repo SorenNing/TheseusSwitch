@@ -17,6 +17,7 @@ final class TSQQTheseusSwitch: UIView {
     override class var layerClass: AnyClass { TSQQOverlayLayer.self }
     private let toggle = TheseusSwitch()
     @objc var ownerIsCurrent: (() -> Bool)?
+    @objc var onVisualInterrupted: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -31,6 +32,7 @@ final class TSQQTheseusSwitch: UIView {
         toggle.qqCaptureSourceProvider = { [weak self] in self?.captureRow() }
         toggle.qqCaptureBackdropProvider = { [weak self] in self?.captureBackdrop() ?? .systemBackground }
         toggle.qqOwnerIsCurrent = { [weak self] in self?.ownerIsCurrent?() == true }
+        toggle.qqOnVisualInterrupted = { [weak self] in self?.onVisualInterrupted?() }
         addSubview(toggle)
         toggle.frame = bounds
     }

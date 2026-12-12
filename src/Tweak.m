@@ -144,7 +144,7 @@ static void NGSwitchOnAnimated(UISwitch *s,SEL c,BOOL v,BOOL a) {
         if (NGClockHasSwitchOverlay(s)) NGClockNativeWithoutAnimation(^{ gSWOnAnimated(s,c,v,NO); });
         else gSWOnAnimated(s,c,v,a);
     }
-    NGScheduleSwitchSync(s);
+    NGScheduleSwitchSyncAnimated(s, a);
 }
 static void NGHookSwitchEnabled(UISwitch *s,SEL c,BOOL v) { if (gSWEnabled) gSWEnabled(s,c,v); if (NGSwitchEnabled()) NGScheduleSwitchSync(s); else NGRemoveSwitch(s); }
 static void NGSwitchHidden(UISwitch *s,SEL c,BOOL v) { if (gSWHidden) gSWHidden(s,c,v); if (NGSwitchEnabled()) NGRefreshSwitch(s); else NGRemoveSwitch(s); }

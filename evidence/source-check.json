@@ -11,7 +11,7 @@
   "vendor": {
     "files": 37,
     "verified": true,
-    "manifest_sha256": "4f355dfd15430295d1250f07d62f164b00d04e2ea70c0f521bf1abaf1f15e6fe",
+    "manifest_sha256": "8dd81a7c852ef1d2dee459856e0ce946af0766749faba4cbde19bf9b60fe8975",
     "upstream": {
       "repository": "https://github.com/valzevul/Theseus",
       "revision": "71ca1c127a4e7fe3387361f160c4890dbd427f66",

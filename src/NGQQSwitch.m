@@ -2,6 +2,7 @@
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
+#import <math.h>
 
 BOOL NGIsQQSwitchHost(void) {
     return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.tencent.mqq"];
@@ -9,6 +10,7 @@ BOOL NGIsQQSwitchHost(void) {
 
 @protocol TSQQVisual <NSObject>
 @property(nonatomic,copy) BOOL (^ownerIsCurrent)(void);
+@property(nonatomic,copy) void (^onVisualInterrupted)(void);
 - (void)setNativeValue:(BOOL)value;
 - (void)refreshAppearance;
 - (void)beginNativeTouch:(CGPoint)point;
@@ -36,6 +38,10 @@ BOOL NGIsQQSwitchHost(void) {
 
 @interface TSQQReplayTicket : NSObject
 @property(nonatomic,copy) NSIndexPath *path;
+@property(nonatomic,weak) UIView *list;
+@property(nonatomic,weak) UIWindow *window;
+@property(nonatomic) CGPoint screenCenter;
+@property(nonatomic) BOOL hasScreenCenter;
 @property(nonatomic) BOOL fromValue;
 @property(nonatomic) BOOL hasTargetValue;
 @property(nonatomic) BOOL value;
@@ -57,16 +63,21 @@ BOOL NGIsQQSwitchHost(void) {
 @property(nonatomic,weak) UIView *parent;
 @property(nonatomic,weak) UIView *cell;
 @property(nonatomic,weak) UIView *list;
+@property(nonatomic,weak) UIWindow *window;
 @property(nonatomic,copy) NSIndexPath *path;
+@property(nonatomic) CGPoint lastScreenCenter;
+@property(nonatomic) BOOL hasLastScreenCenter;
 @property(nonatomic) BOOL clips;
 @property(nonatomic) BOOL refreshing;
 @property(nonatomic) BOOL touching;
 @property(nonatomic) BOOL ending;
 @property(nonatomic) BOOL endingCancelled;
 @property(nonatomic) BOOL preTouchValue;
+@property(nonatomic) CFTimeInterval attachedTime;
 @property(nonatomic) CFTimeInterval lastInteractionTime;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) NSUInteger resetVersion;
+@property(nonatomic) NSUInteger detachToken;
 - (BOOL)ownerIsCurrent;
 - (void)begin:(CGPoint)point;
 - (void)move:(CGPoint)point;
@@ -77,17 +88,27 @@ BOOL NGIsQQSwitchHost(void) {
 
 static char kTSQQBinding;
 static char kNGQQReplayKey;
+static char kNGQQWindowReplayKey;
+
+static NSHashTable<UISwitch *> *NGQQSources(void);
 static void NGQQRestoreUnclippedAncestors(TSQQBinding *binding);
 static void NGQQUnclipTightAncestors(UIView *parent, TSQQBinding *binding);
 static void NGQQIdentity(UISwitch *source, UIView **cellOut, UIView **listOut, NSIndexPath **pathOut);
 static BOOL TSQQVisualAlive(UISwitch *source);
 static BOOL NGQQCanBeginInteraction(UISwitch *source);
+static BOOL NGQQIsScrolling(UIView *view);
+static BOOL NGQQComputeScreenCenter(UISwitch *source, CGPoint *outCenter);
+static UISwitch *NGQQFindSwitchInView(UIView *view);
+static void NGQQStoreTicket(TSQQReplayTicket *ticket, UIView *list, UIWindow *window);
+static TSQQReplayTicket *NGQQLookupTicket(UIView *list, UIWindow *window);
+static BOOL NGQQTicketMatches(TSQQReplayTicket *ticket, UISwitch *source, UIView *list, NSIndexPath *path);
 static void NGQQArmPendingReplay(TSQQBinding *binding, BOOL fromValue);
 static void NGQQArmReplay(TSQQBinding *binding, BOOL value);
-static void NGQQRunScheduledListReplay(UIView *list, TSQQReplayTicket *ticket, NSInteger remainingRetries);
-static void NGQQScheduleListReplay(UIView *list);
 static BOOL NGQQTryReplayForBinding(TSQQBinding *binding, UIView *list, NSIndexPath *path);
-static UISwitch *NGQQFindSwitchInView(UIView *view);
+static UISwitch *NGQQFindSwitchForTicket(TSQQReplayTicket *ticket);
+static void NGQQRunScheduledReplay(TSQQReplayTicket *ticket, NSInteger stepIndex);
+static void NGQQScheduleReplayForHost(UIView *list, UIWindow *window);
+static void NGQQSuppressNative(TSQQBinding *binding);
 
 static NSHashTable<UISwitch *> *NGQQSources(void) {
     static NSHashTable *sources; static dispatch_once_t once;
@@ -120,6 +141,25 @@ static BOOL NGQQCanBeginInteraction(UISwitch *source) {
     return source.enabled && source.userInteractionEnabled && TSQQVisualAlive(source);
 }
 
+static BOOL NGQQIsScrolling(UIView *view) {
+    for (UIView *cursor = view.superview; cursor; cursor = cursor.superview) {
+        if ([cursor isKindOfClass:UIScrollView.class]) {
+            UIScrollView *scroll = (UIScrollView *)cursor;
+            if (scroll.dragging || scroll.decelerating) return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL NGQQComputeScreenCenter(UISwitch *source, CGPoint *outCenter) {
+    if (!source || !source.window || CGRectIsEmpty(source.bounds)) return NO;
+    CGPoint mid = CGPointMake(CGRectGetMidX(source.bounds), CGRectGetMidY(source.bounds));
+    CGPoint pt = [source convertPoint:mid toView:source.window];
+    if (!isfinite(pt.x) || !isfinite(pt.y)) return NO;
+    if (outCenter) *outCenter = pt;
+    return YES;
+}
+
 static UISwitch *NGQQFindSwitchInView(UIView *view) {
     if (!view) return nil;
     if ([view isKindOfClass:UISwitch.class]) return (UISwitch *)view;
@@ -130,31 +170,82 @@ static UISwitch *NGQQFindSwitchInView(UIView *view) {
     return nil;
 }
 
+static void NGQQStoreTicket(TSQQReplayTicket *ticket, UIView *list, UIWindow *window) {
+    if (list) objc_setAssociatedObject(list, &kNGQQReplayKey, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (window) objc_setAssociatedObject(window, &kNGQQWindowReplayKey, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static TSQQReplayTicket *NGQQLookupTicket(UIView *list, UIWindow *window) {
+    TSQQReplayTicket *ticket = list ? objc_getAssociatedObject(list, &kNGQQReplayKey) : nil;
+    if (ticket) {
+        if (CACurrentMediaTime() > ticket.expires) {
+            objc_setAssociatedObject(list, &kNGQQReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ticket = nil;
+        } else {
+            return ticket;
+        }
+    }
+    if (window) {
+        ticket = objc_getAssociatedObject(window, &kNGQQWindowReplayKey);
+        if (ticket && CACurrentMediaTime() > ticket.expires) {
+            objc_setAssociatedObject(window, &kNGQQWindowReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ticket = nil;
+        }
+    }
+    return ticket;
+}
+
+static BOOL NGQQTicketMatches(TSQQReplayTicket *ticket, UISwitch *source, UIView *list, NSIndexPath *path) {
+    if (!ticket || !source) return NO;
+    if (ticket.list && list && ticket.list == list && ticket.path && path) {
+        return [ticket.path isEqual:path];
+    }
+    // Fallback to window-space center matching when list or indexPath is unavailable
+    // (non-table containers, or first layout pass of a reloaded cell before indexPathForCell: resolves).
+    if (!source.window || !ticket.window || ticket.window != source.window || !ticket.hasScreenCenter) return NO;
+    if (NGQQIsScrolling(source)) return NO;
+    CGPoint pt = CGPointZero;
+    if (!NGQQComputeScreenCenter(source, &pt)) return NO;
+    return fabs(pt.x - ticket.screenCenter.x) <= 28.0 && fabs(pt.y - ticket.screenCenter.y) <= 28.0;
+}
+
 static void NGQQArmPendingReplay(TSQQBinding *binding, BOOL fromValue) {
     if (!binding) return;
     UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
     if (binding.source) NGQQIdentity(binding.source, &cell, &list, &path);
     if (!list) list = binding.list;
     if (!path) path = binding.path;
-    if (!list || !path) return;
-    TSQQReplayTicket *existing = objc_getAssociatedObject(list, &kNGQQReplayKey);
-    if (existing && CACurrentMediaTime() <= existing.expires &&
-        [existing.path isEqual:path] && existing.lastBinding == binding &&
-        existing.fromValue == fromValue && existing.hasTargetValue &&
-        existing.lastResetVersion == binding.resetVersion) {
+    UIWindow *window = binding.source.window ?: binding.window;
+    CGPoint center = CGPointZero;
+    BOOL hasCenter = NGQQComputeScreenCenter(binding.source, &center);
+    if (!hasCenter && binding.hasLastScreenCenter) {
+        center = binding.lastScreenCenter;
+        hasCenter = YES;
+    }
+    if ((!list || !path) && (!window || !hasCenter)) return;
+
+    TSQQReplayTicket *existing = NGQQLookupTicket(list, window);
+    if (existing && existing.lastBinding == binding && existing.fromValue == fromValue &&
+        existing.hasTargetValue && existing.lastResetVersion == binding.resetVersion &&
+        [binding.visual isGlassAnimating]) {
         return;
     }
+
     TSQQReplayTicket *ticket = [TSQQReplayTicket new];
     ticket.path = path;
+    ticket.list = list;
+    ticket.window = window;
+    ticket.screenCenter = center;
+    ticket.hasScreenCenter = hasCenter;
     ticket.fromValue = fromValue;
     BOOL flipped = (binding.source != nil && binding.source.isOn != fromValue);
     ticket.hasTargetValue = flipped;
     ticket.value = flipped ? binding.source.isOn : !fromValue;
-    ticket.expires = CACurrentMediaTime() + 0.75;
+    ticket.expires = CACurrentMediaTime() + 0.85;
     ticket.lastBinding = binding;
     ticket.lastResetVersion = binding.resetVersion;
     ticket.hasReplayed = NO;
-    objc_setAssociatedObject(list, &kNGQQReplayKey, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NGQQStoreTicket(ticket, list, window);
 }
 
 static void NGQQArmReplay(TSQQBinding *binding, BOOL value) {
@@ -163,37 +254,46 @@ static void NGQQArmReplay(TSQQBinding *binding, BOOL value) {
     if (binding.source) NGQQIdentity(binding.source, &cell, &list, &path);
     if (!list) list = binding.list;
     if (!path) path = binding.path;
-    if (!list || !path) return;
-    TSQQReplayTicket *existing = objc_getAssociatedObject(list, &kNGQQReplayKey);
-    if (existing && CACurrentMediaTime() <= existing.expires &&
-        [existing.path isEqual:path] && existing.lastBinding == binding &&
-        existing.hasReplayed && existing.hasTargetValue && existing.value == value &&
-        existing.lastResetVersion == binding.resetVersion) {
+    UIWindow *window = binding.source.window ?: binding.window;
+    CGPoint center = CGPointZero;
+    BOOL hasCenter = NGQQComputeScreenCenter(binding.source, &center);
+    if (!hasCenter && binding.hasLastScreenCenter) {
+        center = binding.lastScreenCenter;
+        hasCenter = YES;
+    }
+    if ((!list || !path) && (!window || !hasCenter)) return;
+
+    TSQQReplayTicket *existing = NGQQLookupTicket(list, window);
+    if (existing && existing.lastBinding == binding && existing.hasTargetValue &&
+        existing.value == value && existing.lastResetVersion == binding.resetVersion &&
+        (existing.hasReplayed || [binding.visual isGlassAnimating] ||
+         ([binding.visual didCompleteGlassTransition] && [binding.visual currentNativeValue] == value))) {
         return;
     }
+
     TSQQReplayTicket *ticket = [TSQQReplayTicket new];
     ticket.path = path;
+    ticket.list = list;
+    ticket.window = window;
+    ticket.screenCenter = center;
+    ticket.hasScreenCenter = hasCenter;
     ticket.fromValue = !value;
     ticket.hasTargetValue = YES;
     ticket.value = value;
-    ticket.expires = CACurrentMediaTime() + 0.75;
+    ticket.expires = CACurrentMediaTime() + 0.85;
     ticket.lastBinding = binding;
     ticket.lastResetVersion = binding.resetVersion;
     ticket.hasReplayed = NO;
-    objc_setAssociatedObject(list, &kNGQQReplayKey, ticket, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NGQQStoreTicket(ticket, list, window);
 }
 
 static BOOL NGQQTryReplayForBinding(TSQQBinding *binding, UIView *list, NSIndexPath *path) {
-    if (!binding || !list || !path) return NO;
-    TSQQReplayTicket *ticket = objc_getAssociatedObject(list, &kNGQQReplayKey);
-    if (!ticket) return NO;
-    if (CACurrentMediaTime() > ticket.expires) {
-        objc_setAssociatedObject(list, &kNGQQReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return NO;
-    }
-    if (![ticket.path isEqual:path]) return NO;
+    if (!binding) return NO;
     UISwitch *source = binding.source;
     if (!source || !source.window || source.hidden || !source.enabled) return NO;
+    TSQQReplayTicket *ticket = NGQQLookupTicket(list ?: binding.list, source.window ?: binding.window);
+    if (!ticket) return NO;
+    if (!NGQQTicketMatches(ticket, source, list ?: binding.list, path ?: binding.path)) return NO;
     if (binding.touching || binding.ending) return NO;
     if (!ticket.hasTargetValue) {
         if (source.isOn == ticket.fromValue) return NO;
@@ -221,74 +321,110 @@ static BOOL NGQQTryReplayForBinding(TSQQBinding *binding, UIView *list, NSIndexP
     ticket.lastBinding = binding;
     ticket.lastResetVersion = binding.resetVersion;
     ticket.hasReplayed = YES;
+    binding.preTouchValue = ticket.value;
     [binding.visual replayNativeTransition:ticket.value];
     return YES;
 }
 
-static void NGQQRunScheduledListReplay(UIView *list, TSQQReplayTicket *ticket, NSInteger remainingRetries) {
-    if (!list || !ticket || objc_getAssociatedObject(list, &kNGQQReplayKey) != ticket) return;
-    if (CACurrentMediaTime() > ticket.expires || !list.window) {
+static UISwitch *NGQQFindSwitchForTicket(TSQQReplayTicket *ticket) {
+    if (!ticket) return nil;
+    UIView *list = ticket.list;
+    if (list && list.window && ticket.path) {
+        UIView *cell = nil;
+        if ([list isKindOfClass:UITableView.class]) {
+            UITableView *table = (UITableView *)list;
+            if (!table.editing && ticket.path.section < table.numberOfSections &&
+                ticket.path.row < [table numberOfRowsInSection:ticket.path.section]) {
+                cell = [table cellForRowAtIndexPath:ticket.path];
+            }
+        } else if ([list isKindOfClass:UICollectionView.class]) {
+            UICollectionView *collection = (UICollectionView *)list;
+            if (ticket.path.section < collection.numberOfSections &&
+                ticket.path.item < [collection numberOfItemsInSection:ticket.path.section]) {
+                cell = [collection cellForItemAtIndexPath:ticket.path];
+            }
+        }
+        if (cell && cell.window) {
+            UISwitch *sw = NGQQFindSwitchInView(cell);
+            if (sw && sw.window) return sw;
+        }
+    }
+    UIWindow *window = ticket.window;
+    if (!window || !ticket.hasScreenCenter) return nil;
+    UISwitch *best = nil;
+    CGFloat bestDist = 28.0;
+    for (UISwitch *sw in NGQQSources().allObjects) {
+        if (!sw.window || sw.window != window || sw.hidden) continue;
+        if (NGQQIsScrolling(sw)) continue;
+        CGPoint pt = CGPointZero;
+        if (!NGQQComputeScreenCenter(sw, &pt)) continue;
+        CGFloat d = hypot(pt.x - ticket.screenCenter.x, pt.y - ticket.screenCenter.y);
+        if (d <= bestDist) {
+            bestDist = d;
+            best = sw;
+        }
+    }
+    return best;
+}
+
+static void NGQQRunScheduledReplay(TSQQReplayTicket *ticket, NSInteger stepIndex) {
+    if (!ticket) return;
+    UIView *list = ticket.list;
+    UIWindow *window = ticket.window;
+    BOOL stillActive = (list && objc_getAssociatedObject(list, &kNGQQReplayKey) == ticket) ||
+                       (window && objc_getAssociatedObject(window, &kNGQQWindowReplayKey) == ticket);
+    if (!stillActive) {
         ticket.scheduled = NO;
         return;
     }
-    UIView *cell = nil;
-    if ([list isKindOfClass:UITableView.class]) {
-        UITableView *table = (UITableView *)list;
-        if (!table.editing && ticket.path.section < table.numberOfSections &&
-            ticket.path.row < [table numberOfRowsInSection:ticket.path.section]) {
-            cell = [table cellForRowAtIndexPath:ticket.path];
-        }
-    } else if ([list isKindOfClass:UICollectionView.class]) {
-        UICollectionView *collection = (UICollectionView *)list;
-        if (ticket.path.section < collection.numberOfSections &&
-            ticket.path.item < [collection numberOfItemsInSection:ticket.path.section]) {
-            cell = [collection cellForItemAtIndexPath:ticket.path];
-        }
+    if (CACurrentMediaTime() > ticket.expires || (!list.window && !window)) {
+        ticket.scheduled = NO;
+        return;
     }
-    BOOL handled = NO;
-    if (cell && cell.window) {
-        UISwitch *sw = NGQQFindSwitchInView(cell);
-        if (sw && sw.window) {
-            TSQQBinding *binding = objc_getAssociatedObject(sw, &kTSQQBinding);
-            if (!binding) {
-                NGQQRefreshSwitch(sw);
-                binding = objc_getAssociatedObject(sw, &kTSQQBinding);
-            }
-            if (binding) {
-                handled = NGQQTryReplayForBinding(binding, list, ticket.path);
-                if (!handled && ticket.lastBinding == binding &&
-                    ticket.hasTargetValue && sw.isOn == ticket.value &&
-                    ([binding.visual didCompleteGlassTransition] ||
-                     (ticket.hasReplayed && ticket.lastResetVersion == binding.resetVersion))) {
-                    handled = YES;
+
+    BOOL finished = NO;
+    UISwitch *sw = NGQQFindSwitchForTicket(ticket);
+    if (sw && sw.window) {
+        TSQQBinding *binding = objc_getAssociatedObject(sw, &kTSQQBinding);
+        if (!binding) {
+            NGQQRefreshSwitch(sw);
+            binding = objc_getAssociatedObject(sw, &kTSQQBinding);
+        }
+        if (binding) {
+            UIView *cell = nil, *curList = nil; NSIndexPath *curPath = nil;
+            NGQQIdentity(sw, &cell, &curList, &curPath);
+            NGQQTryReplayForBinding(binding, curList ?: list, curPath ?: ticket.path);
+            if (ticket.hasTargetValue && sw.isOn == ticket.value) {
+                BOOL landed = ([binding.visual didCompleteGlassTransition] &&
+                               [binding.visual currentNativeValue] == ticket.value);
+                if (landed) {
+                    finished = YES;
                 }
             }
         }
     }
-    if (handled || remainingRetries <= 0) {
+
+    // Cover both synchronous reloads (0-25ms) and asynchronous QQ reloads (60-180ms).
+    static const NSTimeInterval kDelays[] = { 0.025, 0.035, 0.050, 0.070 };
+    static const NSInteger kDelayCount = (NSInteger)(sizeof(kDelays) / sizeof(kDelays[0]));
+    if (finished || stepIndex >= kDelayCount) {
         ticket.scheduled = NO;
         return;
     }
-    NSTimeInterval delay = (remainingRetries == 2) ? 0.03 : 0.05;
-    __weak UIView *weakList = list;
+    NSTimeInterval delay = kDelays[stepIndex];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        NGQQRunScheduledListReplay(weakList, ticket, remainingRetries - 1);
+        NGQQRunScheduledReplay(ticket, stepIndex + 1);
     });
 }
 
-static void NGQQScheduleListReplay(UIView *list) {
-    if (!list || !NSThread.isMainThread) return;
-    TSQQReplayTicket *ticket = objc_getAssociatedObject(list, &kNGQQReplayKey);
+static void NGQQScheduleReplayForHost(UIView *list, UIWindow *window) {
+    if ((!list && !window) || !NSThread.isMainThread) return;
+    TSQQReplayTicket *ticket = NGQQLookupTicket(list, window);
     if (!ticket) return;
-    if (CACurrentMediaTime() > ticket.expires) {
-        objc_setAssociatedObject(list, &kNGQQReplayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
     if (ticket.scheduled) return;
     ticket.scheduled = YES;
-    __weak UIView *weakList = list;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NGQQRunScheduledListReplay(weakList, ticket, 2);
+        NGQQRunScheduledReplay(ticket, 0);
     });
 }
 
@@ -374,8 +510,9 @@ static void NGQQSuppressNative(TSQQBinding *binding) {
         self.visual.superview != source || !TSQQVisualAlive(source)) return NO;
     UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
     NGQQIdentity(source, &cell, &list, &path);
-    if (cell != self.cell || list != self.list) return NO;
-    // Allow transient nil indexPath while QQ reloads the row mid-animation.
+    if (cell && self.cell && cell != self.cell) return NO;
+    if (list && self.list && list != self.list) return NO;
+    // Allow transient nil indexPath/list while QQ reloads the row mid-animation.
     if (!path || !self.path) return YES;
     return [path isEqual:self.path];
 }
@@ -386,6 +523,12 @@ static void NGQQSuppressNative(TSQQBinding *binding) {
     [self completeEnding];
     self.preTouchValue = self.source.isOn;
     self.lastInteractionTime = CACurrentMediaTime();
+    self.window = self.source.window;
+    CGPoint pt = CGPointZero;
+    if (NGQQComputeScreenCenter(self.source, &pt)) {
+        self.lastScreenCenter = pt;
+        self.hasLastScreenCenter = YES;
+    }
     self.touching = YES; self.ending = NO; self.generation++;
     [self.visual setNativeValue:self.source.isOn];
     [self.visual beginNativeTouch:[self.source convertPoint:point toView:self.visual]];
@@ -398,10 +541,11 @@ static void NGQQSuppressNative(TSQQBinding *binding) {
     if (!self.touching) return;
     self.lastInteractionTime = CACurrentMediaTime();
     self.touching = NO; self.ending = YES; self.endingCancelled = cancelled;
-    // Always arm BEFORE native UISwitch fires QQ's synchronous valueChanged/reloadData,
-    // even when touchesCancelled: fires because UISwitch's internal tap gesture claimed
-    // the touch. Genuine cancellations keep source.isOn == fromValue and never replay.
+    // Always arm and schedule BEFORE native UISwitch fires QQ's synchronous
+    // valueChanged/reloadData, even if touchesCancelled: fired due to UIKit
+    // handing off the touch to UISwitch's internal recognizer.
     NGQQArmPendingReplay(self, self.preTouchValue);
+    NGQQScheduleReplayForHost(self.list, self.source.window ?: self.window);
     NSUInteger generation = self.generation;
     // Native UISwitch and QQ callbacks finish first. Never invert/set/send a value.
     __weak TSQQBinding *weak = self;
@@ -420,34 +564,36 @@ static void NGQQSuppressNative(TSQQBinding *binding) {
     // UIKit handoff to UISwitch's internal recognizer, never a real cancellation.
     BOOL effectiveCancelled = self.endingCancelled && !flipped;
     if (!effectiveCancelled && flipped) {
+        self.preTouchValue = currentVal;
         NGQQArmReplay(self, currentVal);
     }
     if (![self ownerIsCurrent]) {
         self.resetVersion++;
         [self.visual cancelNativeVisual];
         if (!effectiveCancelled) {
-            NGQQScheduleListReplay(self.list);
+            NGQQScheduleReplayForHost(self.list, self.source.window ?: self.window);
         }
         return;
     }
     [self.visual endNativeTouch:currentVal cancelled:effectiveCancelled];
     if (!effectiveCancelled && flipped) {
-        NGQQScheduleListReplay(self.list);
+        NGQQScheduleReplayForHost(self.list, self.source.window ?: self.window);
     }
 }
 - (void)valueChanged:(UISwitch *)source {
     if (source != self.source || ![self ownerIsCurrent]) return;
     BOOL val = source.isOn;
     CFTimeInterval now = CACurrentMediaTime();
-    if (self.touching || self.ending || (now - self.lastInteractionTime) < 0.65) {
+    if (self.touching || self.ending || (now - self.lastInteractionTime) < 0.75) {
         NGQQArmReplay(self, val);
         if (!self.touching && !self.ending) {
             BOOL alreadyDone = ([self.visual didCompleteGlassTransition] &&
                                 [self.visual currentNativeValue] == val);
             if (![self.visual isGlassAnimating] && !alreadyDone) {
+                self.preTouchValue = val;
                 [self.visual replayNativeTransition:val];
             }
-            NGQQScheduleListReplay(self.list);
+            NGQQScheduleReplayForHost(self.list, source.window ?: self.window);
         }
         return;
     }
@@ -483,10 +629,12 @@ void NGQQRemoveSwitch(UISwitch *source) {
     TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (!binding || binding.refreshing) return;
     UIView *list = binding.list;
-    if (binding.touching || binding.ending) {
+    UIWindow *window = source.window ?: binding.window;
+    if (binding.touching || binding.ending || [binding.visual isGlassAnimating]) {
         NGQQArmPendingReplay(binding, binding.preTouchValue);
     }
-    binding.refreshing = YES; binding.generation++; binding.touching = NO; binding.ending = NO;
+    binding.refreshing = YES; binding.generation++; binding.detachToken++;
+    binding.touching = NO; binding.ending = NO;
     [binding.visual cancelNativeVisual];
     [source removeTarget:binding action:@selector(valueChanged:) forControlEvents:UIControlEventValueChanged];
     [source removeGestureRecognizer:binding.observer];
@@ -499,7 +647,7 @@ void NGQQRemoveSwitch(UISwitch *source) {
     [CATransaction commit];
     [NGQQSources() removeObject:source];
     objc_setAssociatedObject(source, &kTSQQBinding, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (list) NGQQScheduleListReplay(list);
+    if (list || window) NGQQScheduleReplayForHost(list, window);
 }
 
 void NGQQRemoveAllSwitches(void) {
@@ -513,6 +661,12 @@ void NGQQSyncSwitchGeometry(UISwitch *source) {
     if (!binding || binding.refreshing || !source.window || binding.visual.superview != source) {
         NGQQRefreshSwitch(source);
         return;
+    }
+    CGPoint pt = CGPointZero;
+    if (NGQQComputeScreenCenter(source, &pt)) {
+        binding.window = source.window;
+        binding.lastScreenCenter = pt;
+        binding.hasLastScreenCenter = YES;
     }
     CGRect targetBounds = CGRectMake(0, 0, 63, 28);
     CGPoint targetCenter = CGPointMake(CGRectGetMidX(source.bounds), CGRectGetMidY(source.bounds));
@@ -539,17 +693,51 @@ void NGQQSyncSwitchGeometry(UISwitch *source) {
 
 void NGQQRefreshSwitch(UISwitch *source) {
     if (!NGIsQQSwitchHost() || !NSThread.isMainThread) return;
-    if (!NGSwitchEnabled() || !source.superview || !source.window || CGRectIsEmpty(source.bounds)) {
-        NGQQRemoveSwitch(source); return;
-    }
+    if (!NGSwitchEnabled()) { NGQQRemoveSwitch(source); return; }
     TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (binding.refreshing) return;
+
+    if (!source.superview || !source.window) {
+        if (binding && (binding.touching || binding.ending || [binding.visual isGlassAnimating])) {
+            UIView *oldList = binding.list;
+            UIWindow *oldWindow = binding.window;
+            NGQQArmPendingReplay(binding, binding.preTouchValue);
+            NGQQScheduleReplayForHost(oldList, oldWindow);
+            binding.detachToken++;
+            NSUInteger token = binding.detachToken;
+            __weak UISwitch *weakSource = source;
+            __weak TSQQBinding *weakBinding = binding;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UISwitch *cur = weakSource;
+                TSQQBinding *b = weakBinding;
+                if (!cur || !b || b.detachToken != token) return;
+                if (!cur.window || !cur.superview) {
+                    NGQQRemoveSwitch(cur);
+                }
+            });
+            return;
+        }
+        NGQQRemoveSwitch(source);
+        return;
+    }
+
+    if (CGRectIsEmpty(source.bounds)) {
+        if (binding && binding.visual) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            binding.visual.hidden = YES;
+            [CATransaction commit];
+        }
+        return;
+    }
+
     if (!binding) {
         if (!NGHasMetalLibrary()) return;
         static Class qqSwitchClass;
         if (!qqSwitchClass) qqSwitchClass = NSClassFromString(@"TSQQTheseusSwitch");
         Class cls = qqSwitchClass; if (!cls) return;
         binding = [TSQQBinding new]; binding.source = source;
+        binding.attachedTime = CACurrentMediaTime();
+        binding.preTouchValue = source.isOn;
         binding.clips = source.clipsToBounds; binding.layers = [NSMutableArray array];
         binding.visual = [[cls alloc] initWithFrame:CGRectMake(0,0,63,28)];
         if (!binding.visual) return;
@@ -557,6 +745,12 @@ void NGQQRefreshSwitch(UISwitch *source) {
         binding.visual.accessibilityElementsHidden = YES;
         __weak TSQQBinding *weak = binding;
         binding.visual.ownerIsCurrent = ^BOOL { return [weak ownerIsCurrent]; };
+        binding.visual.onVisualInterrupted = ^{
+            TSQQBinding *b = weak;
+            if (!b) return;
+            b.resetVersion++;
+            NGQQScheduleReplayForHost(b.list, b.source.window ?: b.window);
+        };
         binding.observer = [[TSQQTouchObserver alloc] initWithTarget:nil action:NULL];
         binding.observer.binding = binding;
         binding.observer.cancelsTouchesInView = NO;
@@ -566,19 +760,38 @@ void NGQQRefreshSwitch(UISwitch *source) {
         [source addGestureRecognizer:binding.observer];
         [source addTarget:binding action:@selector(valueChanged:) forControlEvents:UIControlEventValueChanged];
     }
+
+    binding.detachToken++;
     binding.refreshing = YES;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         UIView *cell = nil, *list = nil; NSIndexPath *path = nil;
         NGQQIdentity(source, &cell, &list, &path);
+        UIWindow *window = source.window;
+        binding.window = window;
+        CGPoint center = CGPointZero;
+        if (NGQQComputeScreenCenter(source, &center)) {
+            binding.lastScreenCenter = center;
+            binding.hasLastScreenCenter = YES;
+        }
+        BOOL cellChanged = (cell != nil && binding.cell != nil && binding.cell != cell);
+        BOOL listChanged = (list != nil && binding.list != nil && binding.list != list);
         BOOL pathChanged = (path != nil && binding.path != nil && ![path isEqual:binding.path]);
-        BOOL identityChanged = (binding.cell != cell) || (binding.list != list) || pathChanged || (binding.parent == nil);
+        BOOL identityChanged = cellChanged || listChanged || pathChanged;
         if (identityChanged) {
+            UIView *oldList = binding.list;
+            UIWindow *oldWindow = window;
+            if (binding.touching || binding.ending || [binding.visual isGlassAnimating]) {
+                NGQQArmPendingReplay(binding, binding.preTouchValue);
+                NGQQScheduleReplayForHost(oldList, oldWindow);
+            }
             binding.generation++; binding.resetVersion++; binding.touching = NO; binding.ending = NO;
             [binding.visual cancelNativeVisual];
             binding.parent = source.superview; binding.cell = cell; binding.list = list; binding.path = path;
         } else {
             if (binding.parent != source.superview) binding.parent = source.superview;
+            if (cell && !binding.cell) binding.cell = cell;
+            if (list && !binding.list) binding.list = list;
             if (path && !binding.path) binding.path = path;
         }
         if (binding.visual.superview != source) [source addSubview:binding.visual];
@@ -607,10 +820,11 @@ void NGQQRefreshSwitch(UISwitch *source) {
                                          [binding.visual currentNativeValue] == source.isOn);
                 if (sameTargetAnimating) {
                     // Never disturb an in-flight glass animation heading to the same value.
-                } else if ((CACurrentMediaTime() - binding.lastInteractionTime) < 0.65 &&
-                    source.isOn != binding.preTouchValue &&
+                } else if ((CACurrentMediaTime() - binding.lastInteractionTime) < 0.75 &&
+                    source.isOn != [binding.visual currentNativeValue] &&
                     ![binding.visual isGlassAnimating] &&
-                    !alreadyCompleted) {
+                    !alreadyCompleted &&
+                    !NGQQIsScrolling(source)) {
                     binding.preTouchValue = source.isOn;
                     NGQQArmReplay(binding, source.isOn);
                     [binding.visual replayNativeTransition:source.isOn];
@@ -619,16 +833,31 @@ void NGQQRefreshSwitch(UISwitch *source) {
                     [binding.visual setNativeValue:source.isOn];
                 }
             }
-            if (list && !path) {
-                NGQQScheduleListReplay(list);
+            if ((list || window) && !path) {
+                NGQQScheduleReplayForHost(list ?: binding.list, window);
             }
         }
     } @finally { [CATransaction commit]; binding.refreshing = NO; }
 }
 
 void NGQQSyncSwitch(UISwitch *source) {
-    if (!NSThread.isMainThread) return;
+    NGQQSyncSwitchAnimated(source, NO);
+}
+
+void NGQQSyncSwitchAnimated(UISwitch *source, BOOL animated) {
+    if (!NGIsQQSwitchHost() || !NSThread.isMainThread) return;
     TSQQBinding *binding = objc_getAssociatedObject(source, &kTSQQBinding);
     if (binding.refreshing) return;
+    if (animated && binding && source.window && TSQQVisualAlive(source) &&
+        !binding.touching && !binding.ending && ![binding.visual isGlassAnimating] &&
+        !NGQQIsScrolling(source) &&
+        (CACurrentMediaTime() - binding.attachedTime) > 0.15 &&
+        [binding.visual currentNativeValue] != source.isOn) {
+        binding.preTouchValue = source.isOn;
+        NGQQArmReplay(binding, source.isOn);
+        [binding.visual replayNativeTransition:source.isOn];
+        NGQQScheduleReplayForHost(binding.list, source.window);
+        return;
+    }
     NGQQRefreshSwitch(source);
 }

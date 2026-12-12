@@ -412,6 +412,11 @@ void NGScheduleSwitchSync(UISwitch *source) {
     NGScheduleSwitchSyncAfter(source, 0);
 }
 
+void NGScheduleSwitchSyncAnimated(UISwitch *source, BOOL animated) {
+    if (NGIsQQSwitchHost()) { NGQQSyncSwitchAnimated(source, animated); return; }
+    NGScheduleSwitchSync(source);
+}
+
 BOOL NGClockHasSwitchOverlay(UISwitch *source) {
     if (!NGIsClock()) return NO;
     TSSwitchBinding *binding = objc_getAssociatedObject(source,&kNGBindingKey);
