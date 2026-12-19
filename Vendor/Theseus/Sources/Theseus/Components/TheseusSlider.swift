@@ -152,40 +152,6 @@ public final class TheseusSlider: UIControl {
         }
     }
 
-    // Slider overlay mode delegates hit testing to the native UISlider.
-    // External drags use the same handle lifecycle as its internal pan input.
-    var externalHostCapture = false
-    public var externalEnabled: Bool {
-        get { isEnabled }
-        set { isEnabled = newValue }
-    }
-    public func externalBegin(atFingerX x: CGFloat) {
-        handleBeginTracking(CGPoint(x: x, y: bounds.midY))
-    }
-    public func externalHostValue(_ newValue: CGFloat) {
-        guard _isTracking, let metrics = cachedMetrics, metrics.isValid else { return }
-        let clamped = min(max(minimumValue, min(max(maximumValue, newValue), maximumValue)), maximumValue)
-        value = clamped
-        theseusCenterX = metrics.edgeMargin + centerPositionForValue(clamped, totalLength: metrics.totalLength, knobSize: layout.knobSize.width)
-        knobStartedDragging = true
-        needsFrameUpdate = true
-        updateAllFramesFromTheseus(metrics: metrics)
-        let maxX = metrics.edgeMargin + metrics.totalLength
-        let fingersX = knobContainerView.center.x + (value - minimumValue) / max(0.0001, maximumValue - minimumValue) * metrics.totalLength
-        let excess = fingersX - maxX
-        let under = metrics.edgeMargin - fingersX
-        glassOverrunOffset = excess > 0 ? Self.overrun(excess, limit: layout.glassOverrun, resistance: layout.glassOverrunResistance) : (under > 0 ? -Self.overrun(under, limit: layout.glassOverrun, resistance: layout.glassOverrunResistance) : 0)
-    }
-    public func externalEnd() {
-        handleEndTracking()
-    }
-    public func externalCancel() {
-        handleCancelTracking()
-    }
-    public func externalSynchronize(_ newValue: CGFloat) {
-        setValue(min(max(minimumValue, min(maximumValue, newValue)), maximumValue), animated: false)
-    }
-
     public var knobColor: UIColor = .white {
         didSet {
             if knobColor != oldValue {
@@ -398,7 +364,7 @@ public final class TheseusSlider: UIControl {
     }
 
     private func setupGestureRecognizers() {
-        if !externalHostCapture { addGestureRecognizer(panGestureRecognizer) }
+        addGestureRecognizer(panGestureRecognizer)
     }
 
     private func updateKnobImage() {
@@ -990,7 +956,7 @@ public final class TheseusSlider: UIControl {
 
         needsFrameUpdate = true
 
-        if !limitValueChangedToLatestState && !externalHostCapture {
+        if !limitValueChangedToLatestState {
             sendActions(for: .valueChanged)
         }
 
@@ -1023,7 +989,7 @@ public final class TheseusSlider: UIControl {
 
         _isTracking = false
 
-        if !externalHostCapture { sendActions(for: .valueChanged) }
+        sendActions(for: .valueChanged)
         setNeedsLayout()
 
         onInteractionEnded?()

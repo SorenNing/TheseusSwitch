@@ -47,10 +47,5 @@
     "upstream_sha256": "7fb249905c5317ca14caf8c9bf734f73d03ab81a7634c47731f06cc0b391c2e3",
     "patched_sha256": "72fbb052d40d90bc73838fab7a4499cae430f4a2d84689b5ada736f3eb65f51e",
     "reason": "Load embedded compiled Metal library from memory first before falling back to disk bundle, avoiding App Sandbox read failures."
-  },
-  "Vendor/Theseus/Sources/Theseus/Components/TheseusSlider.swift": {
-    "upstream_sha256": "8f917132a6eb8c23141bba1690ba4355402951bbef2fd27e3c2113e48ba8bd13",
-    "patched_sha256": "5ee73fdde80b22683491e5a397128c946f06bff5241951df7328373350132f7a",
-    "reason": "Expose native-host tracking hooks; disable duplicate UIControl dispatch and private recognizer when rendered as a visual peer behind a real UISlider. Core layout, optic and physics unchanged."
   }
 }
