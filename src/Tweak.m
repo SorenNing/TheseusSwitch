@@ -14,6 +14,9 @@ static void NGVisitSwitchesBounded(UIView *root, NSUInteger maxNodes);
 static void NGClockNativeWithoutAnimation(void (^changes)(void));
 static void NGInstallMethod(Class cls, SEL sel, IMP replacement, IMP *original);
 static void NGInstallClockReuseHooks(void);
+FOUNDATION_EXPORT void NGInstallSliderIntegration(void);
+FOUNDATION_EXPORT void NGRefreshSlider(UISlider *source);
+FOUNDATION_EXPORT void NGSetSliderIntegrationEnabled(BOOL enabled);
 
 static BOOL NGIsClockHost(void) {
     static BOOL isClock;
@@ -57,6 +60,10 @@ static void NGVisitSwitchesBounded(UIView *root, NSUInteger maxNodes) {
             NGRefreshSwitch((UISwitch *)view);
             continue;
         }
+        if ([view isKindOfClass:UISlider.class]) {
+            NGRefreshSlider((UISlider *)view);
+            continue;
+        }
         NSUInteger depth = depths[i];
         if (depth >= kMaxDepth) continue;
         NSArray<UIView *> *subviews = view.subviews;
@@ -75,7 +82,12 @@ void NGRefreshAllSwitches(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ NGRefreshAllSwitches(); });
         return;
     }
-    if (!NGSwitchEnabled()) { NGRemoveAllSwitches(); return; }
+    if (!NGSwitchEnabled()) {
+        NGSetSliderIntegrationEnabled(NO);
+        NGRemoveAllSwitches();
+        return;
+    }
+    NGSetSliderIntegrationEnabled(NGSwitchEnabled());
     UIApplication *app = UIApplication.sharedApplication;
     NSHashTable<UIWindow *> *seen = [NSHashTable weakObjectsHashTable];
     for (UIScene *scene in app.connectedScenes) {
@@ -191,6 +203,7 @@ __attribute__((constructor)) static void NGInitialize(void) {
             NGInstallMethod(sw,@selector(setTransform:),(IMP)NGSwitchTransform,(IMP *)&gSWTransform);
         }
         NGInstallClockReuseHooks();
+        NGInstallSliderIntegration();
         if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobiletimer"]) dispatch_async(dispatch_get_main_queue(), ^{ NGInstallClockReuseHooks(); });
         __block BOOL didInitialScan = NO;
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {

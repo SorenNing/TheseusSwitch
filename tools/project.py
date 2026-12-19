@@ -25,7 +25,8 @@ def discover():
     vendor = sorted((ROOT/'Vendor/Theseus/Sources/Theseus').rglob('*.swift'))
     swift = [p for p in vendor if p.name not in ('TheseusSlider.swift', 'TheseusTabBar.swift')]
     return {'vendor_swift': vendor, 'switch_swift': swift,
-            'swift': swift+[ROOT/'src/TheseusBridge.swift', ROOT/'src/NGQQBridge.swift', ROOT/'src/TheseusBundle.swift'],
+            'swift': swift+[ROOT/'src/TheseusBridge.swift', ROOT/'src/NGQQBridge.swift',
+                             ROOT/'src/NGSliderVisual.swift', ROOT/'src/TheseusBundle.swift'],
             'core': sorted((ROOT/'src').glob('*.m')),
             'prefs': sorted((ROOT/'prefs').glob('*.m')),
             'theseus_metal': sorted((ROOT/'Vendor/Theseus/Sources/Theseus').rglob('*.metal'))}
@@ -63,7 +64,7 @@ def specifiers(path):
 def check():
     sources = discover()
     counts = {k: len(v) for k, v in sources.items()}
-    expected = {'vendor_swift': 33, 'switch_swift': 31, 'swift': 34, 'core': 5, 'prefs': 1, 'theseus_metal': 1}
+    expected = {'vendor_swift': 33, 'switch_swift': 31, 'swift': 35, 'core': 6, 'prefs': 1, 'theseus_metal': 1}
     if counts != expected:
         raise ValueError('Missing or unexpected source: '+str(counts))
     for p in ROOT.rglob('*.plist'):
